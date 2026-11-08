@@ -280,6 +280,8 @@ coap_receive(const coap_endpoint_t *src,
 	  LOG_DBG("A client receiving a response, no mcast check.\n");
   }
     /* handle requests */
+    LOG_INFO("ENGINE CHECKPOINT A: Before request dispatch, code=%u\n",
+         (unsigned)message->code);
     if(message->code >= COAP_GET && message->code <= COAP_DELETE) {
 
       /* use transaction buffer for response to confirmable request */
@@ -342,9 +344,11 @@ coap_receive(const coap_endpoint_t *src,
           status = COAP_HANDLER_STATUS_CONTINUE;
         } else {
           /* call CoAP framework and check if found and allowed */
+          LOG_INFO("ENGINE CHECKPOINT B: Calling resource handler\n");
           status = call_service(message, response,
                                 transaction->message + COAP_MAX_HEADER_SIZE,
                                 block_size, &new_offset);
+          LOG_INFO("ENGINE CHECKPOINT C: Resource handler returned\n");
         }
 
         if(status != COAP_HANDLER_STATUS_CONTINUE) {
@@ -572,6 +576,14 @@ coap_send_postcrypto(coap_message_t *message, coap_message_t *response)
       uint8_t tmp_time = random_rand() % 5; /*TODO some better way*/
       coap_transaction_t *transaction = NULL;
       transaction = coap_get_transaction_by_mid(message->mid);
+
+      LOG_INFO("POSTCRYPTO: message MID=%u\n",
+         (unsigned)message->mid);
+      LOG_INFO("POSTCRYPTO: response MID=%u\n",
+         (unsigned)response->mid);
+      LOG_INFO("POSTCRYPTO: looking up MID=%u\n",
+         (unsigned)message->mid);
+
       if(transaction != NULL) {
               msg_len = coap_serialize_postcrypto(response, transaction->message);
 	      if(msg_len == 0) {

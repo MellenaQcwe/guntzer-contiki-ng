@@ -82,6 +82,24 @@ progress_request(coap_callback_request_state_t *callback_state) {
     state->transaction->message_len =
       coap_serialize_message(request, state->transaction->message);
 
+    #ifdef WITH_GROUPCOM
+    if(state->transaction->message_len == 0 &&
+      coap_is_option(request, COAP_OPTION_OSCORE)) {
+
+      LOG_INFO("GROUP OSCORE: request not ready for transmission\n");
+      LOG_INFO("GROUP OSCORE: waiting for signing completion\n");
+
+      return 1;
+    }
+    #endif
+
+    if(state->transaction->message_len == 0) {
+      LOG_ERR("CoAP serialization failed\n");
+      coap_clear_transaction(state->transaction);
+      state->transaction = NULL;
+      return 0;
+    }
+
     coap_send_transaction(state->transaction);
     LOG_DBG("Requested #%"PRIu32" (MID %u)\n", state->block_num, request->mid);
     return 1;
@@ -185,6 +203,35 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
 #endif /* WITH_OSCORE */
 
   return progress_request(callback_state);
+}
+/*---------------------------------------------------------------------------*/
+
+void
+coap_client_send_postcrypto(coap_callback_request_state_t *callback_state)
+{
+  coap_request_state_t *state = &callback_state->state;
+
+  if(state->transaction == NULL || state->request == NULL) {
+    LOG_ERR("CLIENT POSTCRYPTO: missing request or transaction\n");
+    return;
+  }
+
+  size_t len = coap_serialize_postcrypto(
+    state->request,
+    state->transaction->message
+  );
+
+  if(len == 0) {
+    LOG_ERR("CLIENT POSTCRYPTO: serialization failed\n");
+    return;
+  }
+
+  state->transaction->message_len = len;
+
+  LOG_INFO("CLIENT POSTCRYPTO: sending MID=%u, len=%u\n",
+           state->transaction->mid, (unsigned)len);
+
+  coap_send_transaction(state->transaction);
 }
 /*---------------------------------------------------------------------------*/
 /** @} */

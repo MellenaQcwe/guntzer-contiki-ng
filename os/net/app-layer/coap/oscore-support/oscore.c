@@ -402,10 +402,20 @@ oscore_decode_message(coap_message_t *coap_pkt)
   
   uint16_t encrypt_len = coap_pkt->payload_len;
 #ifdef WITH_GROUPCOM
-  if (ctx->mode == OSCORE_GROUP){
-    encrypt_len = coap_pkt->payload_len - ES256_SIGNATURE_LEN;
+  if(ctx->mode == OSCORE_GROUP) {
+
+      if(coap_pkt->payload_len < ES256_SIGNATURE_LEN) {
+          LOG_ERR("VERIFY: missing or truncated signature\n");
+          return BAD_REQUEST_4_00;
+      }
+
+      encrypt_len =
+          coap_pkt->payload_len - ES256_SIGNATURE_LEN;
+
+      LOG_INFO("VERIFY: encrypted length=%u\n",
+              (unsigned)encrypt_len);
   }
-#endif /* WITH_GROUPCOM */
+#endif
   uint8_t tmp_buffer[encrypt_len];
   memcpy(tmp_buffer, coap_pkt->payload, encrypt_len); 
   cose_encrypt0_set_content(cose, coap_pkt->payload, encrypt_len);
@@ -468,7 +478,7 @@ oscore_populate_cose(const coap_message_t *pkt, cose_encrypt0_t *cose, const osc
 
 #ifdef WITH_GROUPCOM
   if(sending){//recent_seq is the one that actually gets updated
-    cose->partial_iv_len = u64tob(ctx->recipient_context.sliding_window.recent_seq, cose->partial_iv);
+    cose->partial_iv_len = u64tob(ctx->sender_context.seq, cose->partial_iv);
     cose_encrypt0_set_key_id(cose, ctx->sender_context.sender_id, ctx->sender_context.sender_id_len);
     cose_encrypt0_set_key(cose, ctx->sender_context.sender_key, COSE_algorithm_AES_CCM_16_64_128_KEY_LEN);
   } else {
@@ -618,7 +628,17 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
   int total_len = ciphertext_len + ES256_SIGNATURE_LEN;
 
   //set the keys and algorithms
-  oscore_populate_sign(coap_is_request(coap_pkt), sign, ctx);
+  //How to fix SIGSEGV: si_addr = 0x0 (private key is NULL) when signing a request?
+  // SIGSEGV at cose.c cose_sign1_sign()
+  cose_sign1_set_alg(sign,
+                    ctx->counter_signature_algorithm,
+                    ctx->counter_signature_parameters);
+
+  cose_sign1_set_private_key(sign,
+                            ctx->sender_context.private_key);
+
+  cose_sign1_set_public_key(sign,
+                          ctx->sender_context.public_key);
 
   //When we are sending responses the Key-ID in the Signature AAD shall be the REQUEST Key ID.
   if(!coap_is_request(coap_pkt)){ 

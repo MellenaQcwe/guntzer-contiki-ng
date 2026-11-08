@@ -959,14 +959,17 @@ MEMB(oscore_messages_to_verify_memb, oscore_messages_to_verify_entry_t, MSGS_TO_
 bool
 oscore_queue_message_to_sign(struct process *process, const uint8_t *private_key, const uint8_t *public_key, const uint8_t *message, uint16_t message_len, uint8_t *signature)
 {
-	oscore_messages_to_sign_entry_t *item = memb_alloc(&oscore_messages_to_sign_memb);
-	if(!item) {
-		LOG_ERR("queue_message_to_sign: out of memory\n");
+	if(message == NULL || message_len > 250) {
+		LOG_ERR("SIGN: invalid message length=%u\n",
+				(unsigned)message_len);
 		return false;
 	}
 
-	if(message == NULL || message_len > 250) {
-		LOG_ERR("Invalid message or message too large to sign\n");
+	oscore_messages_to_sign_entry_t *item =
+		memb_alloc(&oscore_messages_to_sign_memb);
+
+	if(item == NULL) {
+		LOG_ERR("SIGN: queue allocation failed\n");
 		return false;
 	}
 
@@ -974,6 +977,8 @@ oscore_queue_message_to_sign(struct process *process, const uint8_t *private_key
 	item->private_key = private_key;
 	item->public_key = public_key;
 	memcpy(item->message, message, message_len);
+	LOG_INFO("SIGN: message queued, length=%u\n",
+         (unsigned)message_len);
 	item->message_len = message_len;
 	item->signature = signature;
 	
@@ -1006,14 +1011,26 @@ PROCESS_THREAD(oscore_signer, ev, data)
 			item = (oscore_messages_to_sign_entry_t *) queue_dequeue(oscore_messages_to_sign);
 			static sign_state_t state;
 			state.process = &oscore_signer;
+			LOG_INFO("SIGN: ECDSA signing started\n");
 			PROCESS_PT_SPAWN(&state.pt, oscore_ecc_sign(&state, item->message, item->message_len, item->private_key, item->public_key, item->signature));
+			LOG_INFO("SIGN: ECDSA signing finished\n");
 #if defined OSCORE_WITH_HW_CRYPTO && defined CONTIKI_TARGET_ZOUL
 			item->result = state.ecc_sign_state.result;
 #endif /* OSCORE_WITH_HW_CRYPTO && CONTIKI_TARGET_ZOUL */
- 			if(process_post(PROCESS_BROADCAST, oscore_pe_message_signed, item) != PROCESS_ERR_OK){ 
-				LOG_ERR("Failed to post pe_message_signed to %s\n", item->process->name);
+ 			if(process_post(item->process,
+							oscore_pe_message_signed,
+							item) != PROCESS_ERR_OK) {
+
+			LOG_ERR("Failed to post signing completion event\n");
+
+			oscore_queue_message_to_sign_done(item);
+
 			} else {
-				oscore_queue_message_to_sign_done(item);
+			LOG_INFO("SIGN: completion event posted\n");
+
+			/* Do not free item here.
+			* The receiving process must free it after handling.
+			*/
 			}
 		}
 #ifdef OSCORE_WITH_HW_CRYPTO

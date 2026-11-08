@@ -41,6 +41,11 @@
 #include "oscore-crypto.h"
 #include "string.h"
 
+/* Log configuration */
+#include "coap-log.h"
+#define LOG_MODULE "App"
+#define LOG_LEVEL  LOG_LEVEL_APP
+
 /* Initiate a new COSE Encrypt0 object. */
 void
 cose_encrypt0_init(cose_encrypt0_t *ptr)
@@ -227,6 +232,35 @@ void cose_sign1_set_private_key(cose_sign1_t *ptr, const uint8_t *buffer){
 int
 cose_sign1_sign(cose_sign1_t *ptr)
 {
+    if(ptr == NULL) {
+        LOG_ERR("SIGN ERROR: COSE structure is NULL\n");
+        return -1;
+    }
+
+    if(ptr->ciphertext == NULL ||
+       ptr->ciphertext_len == 0) {
+        LOG_ERR("SIGN ERROR: invalid signing input\n");
+        return -1;
+    }
+
+    if(ptr->signature == NULL) {
+        LOG_ERR("SIGN ERROR: signature buffer is NULL\n");
+        return 0;
+    }
+
+    if(ptr->private_key == NULL) {
+        LOG_ERR("SIGN ERROR: private key is NULL\n");
+        return 0;
+    }
+
+    if(ptr->public_key == NULL) {
+        LOG_ERR("SIGN ERROR: public key is NULL\n");
+        return 0;
+    }
+
+    LOG_INFO("SIGN: input length=%u\n",
+             (unsigned)ptr->ciphertext_len);
+
     return oscore_edDSA_sign(
         ptr->alg,
         ptr->alg_param,
