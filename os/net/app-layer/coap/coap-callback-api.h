@@ -71,5 +71,10 @@ int coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoi
                        coap_message_t *request,
                        void (*callback)(coap_callback_request_state_t *callback_state));
 
+#ifdef WITH_GROUPCOM
+void coap_client_send_postcrypto(
+    coap_callback_request_state_t *callback_state);
+#endif
+
 #endif /* COAP_CALLBACK_API_H_ */
 /** @} */

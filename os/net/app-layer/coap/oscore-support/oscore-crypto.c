@@ -669,14 +669,27 @@ PT_THREAD(oscore_ecc_sign_deterministic(
     uECC_HashContext *hash_context,
     uint8_t *signature))
 {
-	PT_BEGIN(&state->sign_deterministic_pt);
-	uint8_t res = -1;
-	res = uECC_sign_deterministic(private_key, message_hash, hash_context, signature);
-	if(res != 1) {
-		LOG_ERR("Deterministic sign in SW failed with code %d!\n", res);
-		PT_EXIT(&state->sign_deterministic_pt);
-	}
-	PT_END(&state->sign_deterministic_pt);
+    PT_BEGIN(&state->sign_deterministic_pt);
+
+    uint8_t res = uECC_sign_deterministic(
+        private_key,
+        message_hash,
+        hash_context,
+        signature
+    );
+
+    if(res != 1) {
+        state->sig_len = 0;
+
+        LOG_ERR("Deterministic sign in SW failed with code %u!\n",
+                (unsigned)res);
+
+        PT_EXIT(&state->sign_deterministic_pt);
+    }
+
+    state->sig_len = ES256_SIGNATURE_LEN;
+
+    PT_END(&state->sign_deterministic_pt);
 }
 
 PT_THREAD(oscore_ecc_verify_sw(
@@ -721,7 +734,7 @@ PT_THREAD(oscore_ecc_sign(sign_state_t *state, const uint8_t *buffer, size_t msg
          oscore_ecc_sign_deterministic(state, private_key, message_hash,
                                       &ctx.uECC, signature));
 
-	state->sig_len = ES256_SIGNATURE_LEN;
+	//state->sig_len = ES256_SIGNATURE_LEN;
 
 #else /* HW crypto is used */
 #ifdef CONTIKI_TARGET_SIMPLELINK
@@ -1013,10 +1026,22 @@ PROCESS_THREAD(oscore_signer, ev, data)
 			state.process = &oscore_signer;
 			LOG_INFO("SIGN: ECDSA signing started\n");
 			PROCESS_PT_SPAWN(&state.pt, oscore_ecc_sign(&state, item->message, item->message_len, item->private_key, item->public_key, item->signature));
+#ifndef OSCORE_WITH_HW_CRYPTO
+			item->result =
+				(state.sig_len == ES256_SIGNATURE_LEN) ? 1 : 0;
+
+			LOG_INFO("SIGN: software signature length = %u\n",
+					(unsigned)state.sig_len);
+
+			LOG_INFO("SIGN: software signing success = %u\n",
+					(unsigned)item->result);
+#endif
 			LOG_INFO("SIGN: ECDSA signing finished\n");
 #if defined OSCORE_WITH_HW_CRYPTO && defined CONTIKI_TARGET_ZOUL
 			item->result = state.ecc_sign_state.result;
 #endif /* OSCORE_WITH_HW_CRYPTO && CONTIKI_TARGET_ZOUL */
+			LOG_INFO("SIGN EVENT: destination process = %s\n", item->process ? item->process->name : "NULL");
+			LOG_INFO("SIGN EVENT: result = %u\n", (unsigned)item->result);
  			if(process_post(item->process,
 							oscore_pe_message_signed,
 							item) != PROCESS_ERR_OK) {

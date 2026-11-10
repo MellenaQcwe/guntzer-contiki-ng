@@ -205,9 +205,10 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
   return progress_request(callback_state);
 }
 /*---------------------------------------------------------------------------*/
-
+#ifdef WITH_GROUPCOM
 void
-coap_client_send_postcrypto(coap_callback_request_state_t *callback_state)
+coap_client_send_postcrypto(
+    coap_callback_request_state_t *callback_state)
 {
   coap_request_state_t *state = &callback_state->state;
 
@@ -228,10 +229,12 @@ coap_client_send_postcrypto(coap_callback_request_state_t *callback_state)
 
   state->transaction->message_len = len;
 
-  LOG_INFO("CLIENT POSTCRYPTO: sending MID=%u, len=%u\n",
-           state->transaction->mid, (unsigned)len);
+  LOG_INFO("CLIENT POSTCRYPTO: MID=%u, length=%u\n",
+           state->transaction->mid,
+           (unsigned)len);
 
   coap_send_transaction(state->transaction);
 }
+#endif
 /*---------------------------------------------------------------------------*/
 /** @} */

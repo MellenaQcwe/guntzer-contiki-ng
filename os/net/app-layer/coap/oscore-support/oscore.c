@@ -321,7 +321,10 @@ oscore_decode_message(coap_message_t *coap_pkt)
       LOG_DBG_("Gid length is 0.\n");
       return UNAUTHORIZED_4_01;
     } 
-    else if (*(ctx->gid) != *(group_id)) {
+    else if(ctx->gid == NULL ||
+          group_id == NULL ||
+          gid_len != ctx->gid_len ||
+          memcmp(ctx->gid, group_id, gid_len) != 0) {
       LOG_DBG_("Received gid does not match.\n");    
       return UNAUTHORIZED_4_01;
     }
@@ -616,6 +619,19 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
   
   // Partial IV shall NOT be included in responses if not a request
 #ifdef WITH_GROUPCOM
+  if(ctx->mode == OSCORE_GROUP) {
+    if(ctx->gid == NULL || ctx->gid_len == 0) {
+      LOG_ERR("GROUP OSCORE: missing Group ID\n");
+      return INTERNAL_SERVER_ERROR_5_00;
+    }
+
+    cose_encrypt0_set_kid_context(
+        cose,
+        ctx->gid,
+        ctx->gid_len
+    );
+  }
+
   const bool include_partial_iv = true;
 #else
   const bool include_partial_iv = coap_is_request(coap_pkt);

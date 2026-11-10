@@ -490,7 +490,7 @@ PROCESS_THREAD(coap_engine, ev, data)
 	    process_data_cont(*verify_result);
 	    verify_result = NULL;
     } else if(ev == oscore_pe_message_signed) {
-	    LOG_INFO("Received message signed event!\n");
+	    LOG_INFO("COAP ENGINE: received signing completion event\n");
 	    schedule_send_response();
     }
 #endif /* WITH_GROUPCOM */

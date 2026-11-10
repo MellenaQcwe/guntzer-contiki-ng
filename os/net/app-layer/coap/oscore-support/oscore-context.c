@@ -122,7 +122,8 @@ oscore_derive_ctx(oscore_ctx_t *common_ctx,
   const uint8_t *sid, uint8_t sid_len,
   const uint8_t *rid, uint8_t rid_len,
   const uint8_t *id_context, uint8_t id_context_len,
-  const uint8_t *gid)
+  const uint8_t *gid,
+  uint8_t gid_len)
 #else
 void
 oscore_derive_ctx(oscore_ctx_t *common_ctx,
@@ -172,6 +173,7 @@ oscore_derive_ctx(oscore_ctx_t *common_ctx,
 
 #ifdef WITH_GROUPCOM 
   common_ctx->gid = gid;
+  common_ctx->gid_len = gid_len;
 #endif
 
   common_ctx->sender_context.sender_id = sid;

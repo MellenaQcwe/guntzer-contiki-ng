@@ -94,6 +94,7 @@ typedef struct oscore_ctx {
 
 #ifdef WITH_GROUPCOM
   const uint8_t *gid;
+  uint8_t gid_len;
   oscore_recipient_ctx_t *recipient_chain;
   int8_t counter_signature_algorithm;
   int8_t counter_signature_parameters;
@@ -134,7 +135,8 @@ void oscore_derive_ctx(oscore_ctx_t *common_ctx,
   const uint8_t *sid, uint8_t sid_len,
   const uint8_t *rid, uint8_t rid_len,
   const uint8_t *id_context, uint8_t id_context_len,
-  const uint8_t *gid);
+  const uint8_t *gid,
+  uint8_t gid_len);
 #else
 void oscore_derive_ctx(oscore_ctx_t *common_ctx,
   const uint8_t *master_secret, uint8_t master_secret_len,
