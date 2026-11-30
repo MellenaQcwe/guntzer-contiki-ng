@@ -185,11 +185,16 @@ extern struct log_module all_modules[];
                            } \
                          } while (0)
 
-#define LOG_BYTES(level, data, length) do {  \
-                           if(level <= (LOG_LEVEL)) { \
-                             log_bytes(data, length); \
-                           } \
-                         } while (0)
+#define LOG_BYTES(level, data, length) do { \
+                          if((level) <= (LOG_LEVEL)) {                                  \
+                            const void *debug_ptr = (data);                            \
+                            size_t debug_len = (length);                                \
+                            LOG_OUTPUT("\nLOG_BYTES at %s:%d ptr=%p len=%lu\n",         \
+                                      __FILE__, __LINE__, debug_ptr,                  \
+                                      (unsigned long)debug_len);                      \
+                            log_bytes(debug_ptr, debug_len);                            \
+                          }                                                            \
+                        } while(0)
 
 /* More compact versions of LOG macros */
 #define LOG_PRINT(...)         LOG(1, 0, "PRI", LOG_COLOR_PRI, __VA_ARGS__)

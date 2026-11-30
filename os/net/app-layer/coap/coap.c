@@ -452,6 +452,24 @@ size_t
 coap_serialize_postcrypto(coap_message_t *coap_pkt, uint8_t *buffer)
 {
 	LOG_DBG_("POSTCRYPTO serialiser: sending OSCORE message.\n");
+
+  #ifdef WITH_GROUPCOM
+  if(coap_pkt->payload != NULL &&
+    coap_pkt->payload_len >= ES256_SIGNATURE_LEN) {
+
+    const uint8_t *signature =
+        coap_pkt->payload +
+        coap_pkt->payload_len -
+        ES256_SIGNATURE_LEN;
+
+    LOG_INFO("POSTCRYPTO SIGNATURE: len=%u\n",
+            (unsigned)ES256_SIGNATURE_LEN);
+
+    LOG_INFO_BYTES(signature, ES256_SIGNATURE_LEN);
+    LOG_INFO_("\n");
+  }
+  #endif /* WITH_GROUPCOM */
+
 	size_t s = oscore_serializer(coap_pkt, buffer, ROLE_COAP);
 	return s;
 }
@@ -507,17 +525,22 @@ coap_parse_message(coap_message_t *coap_pkt, uint8_t *data, uint16_t data_len)
 
   while(current_option < data + data_len) {
     /* payload marker 0xFF, currently only checking for 0xF* because rest is reserved */
-    if((current_option[0] & 0xF0) == 0xF0) {
-      coap_pkt->payload = ++current_option;
-      coap_pkt->payload_len = data_len - (coap_pkt->payload - data);
-
-      /* also for receiving, the Erbium upper bound is COAP_MAX_CHUNK_SIZE */
-      if(coap_pkt->payload_len > COAP_MAX_CHUNK_SIZE) {
-        coap_pkt->payload_len = COAP_MAX_CHUNK_SIZE;
-        /* null-terminate payload */
+    if(current_option[0] == 0xFF) {
+      ++current_option;
+      if(current_option >= data + data_len) {
+        LOG_ERR("COAP: empty payload marker\n");
+        return BAD_REQUEST_4_00;
       }
-      coap_pkt->payload[coap_pkt->payload_len] = '\0';
-
+      coap_pkt->payload = current_option;
+      coap_pkt->payload_len = data_len - (current_option - data);
+      LOG_INFO("COAP PARSER: payload_len=%u\n",
+              (unsigned)coap_pkt->payload_len);
+      if(coap_pkt->payload_len > COAP_MAX_CHUNK_SIZE) {
+        LOG_ERR("COAP: payload exceeds configured maximum (%u > %u)\n",
+                (unsigned)coap_pkt->payload_len,
+                (unsigned)COAP_MAX_CHUNK_SIZE);
+        return REQUEST_ENTITY_TOO_LARGE_4_13;
+      }
       break;
     }
 
@@ -1407,9 +1430,20 @@ coap_status_t oscore_parser(coap_message_t *coap_pkt, uint8_t *data,
 
   uint8_t *current_option;
   if(role == ROLE_CONFIDENTIAL) {
+    if(data == NULL || data_len == 0) {
+      LOG_ERR("OSCORE: empty confidential message\n");
+      return BAD_REQUEST_4_00;
+    }
+
     coap_pkt->code = *data;
-    data++; //Step past the encrypted Coap Code
-    data_len--; // Decrement the length because of the encrypted code
+
+    /* Clear the previous encrypted payload reference. */
+    coap_pkt->payload = NULL;
+    coap_pkt->payload_len = 0;
+
+    data++;
+    data_len--;
+
     current_option = data;
 
   } else {
@@ -1433,19 +1467,46 @@ coap_status_t oscore_parser(coap_message_t *coap_pkt, uint8_t *data,
   size_t option_length = 0;
 
   while(current_option < data + data_len) {
-    /* payload marker 0xFF, currently only checking for 0xF* because rest is reserved */
-    if((current_option[0] & 0xF0) == 0xF0) {
-      /*TODO if OSCORE GET put payload to NULL*/
-      coap_pkt->payload = ++current_option;
-      coap_pkt->payload_len = data_len - (coap_pkt->payload - data);
-      /* also for receiving, the Erbium upper bound is REST_MAX_CHUNK_SIZE */
-      if(coap_pkt->payload_len > REST_MAX_CHUNK_SIZE) {
-        coap_pkt->payload_len = REST_MAX_CHUNK_SIZE;
-        /* null-terminate payload */
+
+    /* Detect the CoAP payload marker. */
+    if(current_option[0] == 0xFF) {
+
+      ++current_option;
+
+      /* A payload marker must be followed by payload. */
+      if(current_option >= data + data_len) {
+        LOG_ERR("COAP: empty payload after marker\n");
+        return BAD_REQUEST_4_00;
       }
-      coap_pkt->payload[coap_pkt->payload_len] = '\0';
+
+      coap_pkt->payload = current_option;
+
+      coap_pkt->payload_len =
+          data_len - (current_option - data);
+
+      if(coap_pkt->payload_len > COAP_MAX_CHUNK_SIZE) {
+
+        LOG_ERR("COAP: payload too large: %u > %u\n",
+                (unsigned)coap_pkt->payload_len,
+                (unsigned)COAP_MAX_CHUNK_SIZE);
+
+        return BAD_REQUEST_4_00;
+      }
+
+      LOG_DBG("OSCORE PARSER: payload_len=%u\n",
+              (unsigned)coap_pkt->payload_len);
+
+      /* Do not null-terminate binary payloads. */
 
       break;
+    }
+
+    /* Reject reserved option encodings. */
+    if((current_option[0] >> 4) == 15 ||
+      (current_option[0] & 0x0F) == 15) {
+
+      LOG_ERR("COAP: invalid option encoding\n");
+      return BAD_REQUEST_4_00;
     }
 
     option_delta = current_option[0] >> 4;

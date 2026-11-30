@@ -329,9 +329,14 @@ oscore_decode_message(coap_message_t *coap_pkt)
       return UNAUTHORIZED_4_01;
     }
     else {
-       LOG_DBG("Group-ID, len %d, full [",gid_len);
-       LOG_DBG_BYTES(group_id, gid_len);
-       LOG_DBG_("]\n");
+       LOG_DBG("GROUP OSCORE DEBUG: group_id=%p, gid_len=%u\n",
+        (void *)group_id, (unsigned)gid_len);
+       if(group_id != NULL && gid_len > 0 && gid_len <= 32) {
+        LOG_DBG_BYTES(group_id, gid_len);
+      } else {
+        LOG_ERR("GROUP OSCORE: invalid Group ID pointer or length\n");
+        return BAD_REQUEST_4_00;
+      }
     }
 #endif
 
@@ -403,22 +408,37 @@ oscore_decode_message(coap_message_t *coap_pkt)
   oscore_generate_nonce(cose, coap_pkt, nonce_buffer, sizeof(nonce_buffer));
   cose_encrypt0_set_nonce(cose, nonce_buffer, sizeof(nonce_buffer));
   
+  LOG_DBG("RECEIVER: payload=%u, max=%u\n",
+        (unsigned)coap_pkt->payload_len,
+        (unsigned)COAP_MAX_CHUNK_SIZE);
   uint16_t encrypt_len = coap_pkt->payload_len;
 #ifdef WITH_GROUPCOM
   if(ctx->mode == OSCORE_GROUP) {
 
-      if(coap_pkt->payload_len < ES256_SIGNATURE_LEN) {
-          LOG_ERR("VERIFY: missing or truncated signature\n");
-          return BAD_REQUEST_4_00;
-      }
+    LOG_DBG("GROUP OSCORE: received payload_len=%u\n",
+            (unsigned)coap_pkt->payload_len);
 
-      encrypt_len =
-          coap_pkt->payload_len - ES256_SIGNATURE_LEN;
+    if(coap_pkt->payload_len <
+        ES256_SIGNATURE_LEN +
+        COSE_algorithm_AES_CCM_16_64_128_TAG_LEN) {
 
-      LOG_INFO("VERIFY: encrypted length=%u\n",
-              (unsigned)encrypt_len);
+      LOG_ERR("GROUP OSCORE: payload too short for signature and CCM tag\n");
+      return BAD_REQUEST_4_00;
+    }
+
+    encrypt_len = coap_pkt->payload_len - ES256_SIGNATURE_LEN;
+
+    LOG_DBG("GROUP OSCORE: ciphertext_len=%u, signature_len=%u\n",
+            (unsigned)encrypt_len,
+            (unsigned)ES256_SIGNATURE_LEN);
   }
 #endif
+
+if(encrypt_len <= COSE_algorithm_AES_CCM_16_64_128_TAG_LEN) {
+  LOG_ERR("OSCORE: invalid encrypted payload length=%u\n",
+          (unsigned)encrypt_len);
+  return BAD_REQUEST_4_00;
+}
   uint8_t tmp_buffer[encrypt_len];
   memcpy(tmp_buffer, coap_pkt->payload, encrypt_len); 
   cose_encrypt0_set_content(cose, coap_pkt->payload, encrypt_len);
@@ -446,28 +466,75 @@ oscore_decode_message(coap_message_t *coap_pkt)
      uint8_t sig_buffer[sizeof(aad_buffer) + encrypt_len + 24];
      //TODO optimize so we dont have to do this twice
 
-     nanocbor_encoder_t int_enc;
-     nanocbor_encoder_init(&int_enc, sig_buffer, sizeof(sig_buffer));
-     if (oscore_prepare_int(ctx, cose, coap_pkt->object_security, coap_pkt->object_security_len, &int_enc) != NANOCBOR_OK) {
-       LOG_ERR("oscore_prepare_int failed\n");
-       return INTERNAL_SERVER_ERROR_5_00;
-     }
+     /* Construct signature AAD using the original Request KID. */
+      cose_encrypt0_t sig_cose = *cose;
 
-     oscore_populate_sign(coap_is_request(coap_pkt), sign, ctx);
+      if(!coap_is_request(coap_pkt)) {
+        cose_encrypt0_set_key_id(
+            &sig_cose,
+            ctx->sender_context.sender_id,
+            ctx->sender_context.sender_id_len);
+      }
 
-     nanocbor_encoder_t sig_enc;
-     nanocbor_encoder_init(&sig_enc, sig_buffer, sizeof(sig_buffer));
-     if (oscore_prepare_sig_structure(&sig_enc,
-        aad_buffer, nanocbor_encoded_len(&int_enc),
-        tmp_buffer, encrypt_len) != NANOCBOR_OK) {
+      LOG_DBG("SIGNATURE AAD REQUEST KID: ");
+      LOG_DBG_BYTES(sig_cose.key_id, sig_cose.key_id_len);
+      LOG_DBG_("\n");
+
+      nanocbor_encoder_t int_enc;
+
+      nanocbor_encoder_init(&int_enc,
+                            aad_buffer,
+                            sizeof(aad_buffer));
+
+      if(oscore_prepare_int(
+          ctx,
+          &sig_cose,
+          coap_pkt->object_security,
+          coap_pkt->object_security_len,
+          &int_enc) != NANOCBOR_OK) {
+
+        LOG_ERR("oscore_prepare_int failed\n");
+        return INTERNAL_SERVER_ERROR_5_00;
+      }
+
+    oscore_populate_sign(coap_is_request(coap_pkt), sign, ctx);
+
+    nanocbor_encoder_t sig_enc;
+
+    nanocbor_encoder_init(&sig_enc,
+                          sig_buffer,
+                          sizeof(sig_buffer));
+
+    if(oscore_prepare_sig_structure(
+        &sig_enc,
+        aad_buffer,
+        nanocbor_encoded_len(&int_enc),
+        tmp_buffer,
+        encrypt_len) != NANOCBOR_OK) {
+
       LOG_ERR("oscore_prepare_sig_structure failed\n");
       return INTERNAL_SERVER_ERROR_5_00;
-     }
-     const size_t sig_len = nanocbor_encoded_len(&sig_enc);
+    }
 
-     cose_sign1_set_signature(sign, signature_ptr);
-     cose_sign1_set_ciphertext(sign, sig_buffer, sig_len);
-     cose_sign1_verify(sign);//we do not care about the response; the thing will be in progress
+    const size_t sig_len = nanocbor_encoded_len(&sig_enc);
+
+    cose_sign1_set_signature(sign, signature_ptr);
+    cose_sign1_set_ciphertext(sign, sig_buffer, sig_len);
+
+    LOG_DBG("RECEIVER SIG INPUT: len=%u\n",
+            (unsigned)sig_len);
+    LOG_DBG_BYTES(sig_buffer, sig_len);
+    LOG_DBG_("\n");
+    LOG_INFO("RECEIVED SIGNATURE: len=%u\n",
+         (unsigned)ES256_SIGNATURE_LEN);
+    LOG_INFO_BYTES(signature_ptr,
+                  ES256_SIGNATURE_LEN);
+    LOG_INFO_("\n");
+
+    if(cose_sign1_verify(sign) != 1) {
+      LOG_ERR("GROUP OSCORE: verification submission failed\n");
+      return BAD_REQUEST_4_00;
+    }
   } 
 #endif /* WITH_GROUPCOM */
 
@@ -682,10 +749,19 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
 //printf("SIGNATURE SHOULD GO HERE %p \n", &(content_buffer[ciphertext_len]));
   cose_sign1_set_signature(sign, &(content_buffer[ciphertext_len]));
   cose_sign1_set_ciphertext(sign, sign_encoded_buffer, nanocbor_encoded_len(&sig_enc));
+  LOG_DBG("SENDER SIG INPUT: len=%u\n",
+        (unsigned)nanocbor_encoded_len(&sig_enc));
+  LOG_DBG_BYTES(sign_encoded_buffer,
+                nanocbor_encoded_len(&sig_enc));
+  LOG_DBG_("\n");
   /* Queue message to sign */
   cose_sign1_sign(sign); //don't care about the result, it will be in progress
   
   coap_set_payload(coap_pkt, content_buffer, total_len);
+  LOG_DBG("SENDER: ciphertext=%d, signature=%u, payload=%u\n",
+        ciphertext_len,
+        (unsigned)ES256_SIGNATURE_LEN,
+        (unsigned)coap_pkt->payload_len);
 #else
   coap_set_payload(coap_pkt, content_buffer, ciphertext_len);
 #endif /* WITH_GROUPCOM */
@@ -856,16 +932,24 @@ oscore_init(void)
 #ifdef WITH_GROUPCOM
 /* Sets alg and keys in COSE SIGN  */
 void
-oscore_populate_sign(bool coap_is_request, cose_sign1_t *sign, oscore_ctx_t *ctx)
+oscore_populate_sign(bool coap_is_request,
+                     cose_sign1_t *sign,
+                     oscore_ctx_t *ctx)
 {
-  cose_sign1_set_alg(sign, ctx->counter_signature_algorithm,
-                     ctx->counter_signature_parameters);
-  if (coap_is_request){
-    cose_sign1_set_public_key(sign, ctx->recipient_context.public_key);
-  } else {
-    cose_sign1_set_private_key(sign, ctx->sender_context.private_key); 
-    cose_sign1_set_public_key(sign, ctx->sender_context.public_key);
-  }
+  /* Verification is independent of request/response. */
+  (void)coap_is_request;
+
+  cose_sign1_set_alg(
+      sign,
+      ctx->counter_signature_algorithm,
+      ctx->counter_signature_parameters);
+
+  /* Use the remote sender's public key for verification. */
+  cose_sign1_set_public_key(
+      sign,
+      ctx->recipient_context.public_key);
+
+  LOG_DBG("VERIFY: using recipient public key\n");
 }
 //
 // oscore_prepare_sig_structure

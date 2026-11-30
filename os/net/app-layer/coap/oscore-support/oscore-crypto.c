@@ -325,6 +325,10 @@ decrypt(uint8_t alg,
   }
 
   uint8_t tag_buffer[COSE_algorithm_AES_CCM_16_64_128_TAG_LEN];
+  if(ciphertext_len < COSE_algorithm_AES_CCM_16_64_128_TAG_LEN) {
+	LOG_ERR("OSCORE decrypt: ciphertext too short (%u bytes)\n", (unsigned)ciphertext_len);
+	return OSCORE_CRYPTO_DECRYPTION_FAILURE; /* Decryption failure */;
+}
   uint16_t plaintext_len = ciphertext_len - COSE_algorithm_AES_CCM_16_64_128_TAG_LEN;
 
   LOG_DBG("Decrypting:\n");
@@ -1029,6 +1033,15 @@ PROCESS_THREAD(oscore_signer, ev, data)
 #ifndef OSCORE_WITH_HW_CRYPTO
 			item->result =
 				(state.sig_len == ES256_SIGNATURE_LEN) ? 1 : 0;
+
+			if(item->result == 1) {
+				LOG_INFO("SIGN OUTPUT: signature_len=%u\n",
+						(unsigned)ES256_SIGNATURE_LEN);
+
+				LOG_INFO_BYTES(item->signature,
+								ES256_SIGNATURE_LEN);
+				LOG_INFO_("\n");
+			}
 
 			LOG_INFO("SIGN: software signature length = %u\n",
 					(unsigned)state.sig_len);
