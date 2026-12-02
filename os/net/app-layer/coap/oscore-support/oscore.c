@@ -66,7 +66,12 @@
 
 /* Sets Alg, Partial IV Key ID and Key in COSE. */
 static void
-oscore_populate_cose(const coap_message_t *pkt, cose_encrypt0_t *cose, const oscore_ctx_t *ctx, bool sending);
+oscore_populate_cose(
+    const coap_message_t *pkt,
+    cose_encrypt0_t *cose,
+    const oscore_ctx_t *ctx,
+    bool sending,
+    const oscore_recipient_ctx_t *recipient);
 
 /* Creates and sets External AAD */
 static int
@@ -74,7 +79,10 @@ oscore_prepare_aad(const coap_message_t *coap_pkt, const cose_encrypt0_t *cose, 
 
 #ifdef WITH_GROUPCOM
 static void
-oscore_populate_sign(bool coap_is_request, cose_sign1_t *sign, oscore_ctx_t *ctx);
+oscore_populate_sign(
+    cose_sign1_t *sign,
+    oscore_ctx_t *ctx,
+    const oscore_recipient_ctx_t *recipient);
 
 static int
 oscore_prepare_sig_structure(nanocbor_encoder_t* sig_enc,
@@ -278,6 +286,7 @@ oscore_decode_message(coap_message_t *coap_pkt)
 {
   cose_encrypt0_t cose[1];
   oscore_ctx_t *ctx = NULL;
+  oscore_recipient_ctx_t *recipient = NULL;
   uint8_t aad_buffer[35];
   uint8_t nonce_buffer[COSE_algorithm_AES_CCM_16_64_128_IV_LEN];
   uint8_t seq_buffer[CONTEXT_SEQ_LEN];
@@ -304,7 +313,25 @@ oscore_decode_message(coap_message_t *coap_pkt)
     const uint8_t *key_id;
     const uint8_t key_id_len = cose_encrypt0_get_key_id(cose, &key_id);
 
-    ctx = oscore_find_ctx_by_rid(key_id, key_id_len);
+    #ifdef WITH_GROUPCOM
+    uint8_t gid_len =
+            cose_encrypt0_get_kid_context(cose, &group_id);
+
+        if(group_id == NULL || gid_len == 0) {
+          LOG_ERR("GROUP OSCORE: missing Group ID\n");
+          return UNAUTHORIZED_4_01;
+        }
+
+        ctx = oscore_find_group_context(
+            group_id,
+            gid_len,
+            key_id,
+            key_id_len);
+    #else
+        ctx = oscore_find_ctx_by_rid(
+            key_id,
+            key_id_len);
+    #endif
     if(ctx == NULL) {
       LOG_ERR("OSCORE Security Context not found (rid='");
       LOG_ERR_BYTES(key_id, key_id_len);
@@ -316,7 +343,6 @@ oscore_decode_message(coap_message_t *coap_pkt)
     }
 
 #ifdef WITH_GROUPCOM
-    uint8_t gid_len = cose_encrypt0_get_kid_context(cose, &group_id);
     if(gid_len == 0) {
       LOG_DBG_("Gid length is 0.\n");
       return UNAUTHORIZED_4_01;
@@ -340,14 +366,42 @@ oscore_decode_message(coap_message_t *coap_pkt)
     }
 #endif
 
+    #ifdef WITH_GROUPCOM
+    recipient = oscore_find_recipient(
+        ctx,
+        key_id,
+        key_id_len);
+    #else
+        recipient = &ctx->recipient_context;
+    #endif
+
+    if(recipient == NULL) {
+      LOG_ERR("OSCORE: unknown request sender\n");
+      coap_error_message = "Unknown recipient";
+      return UNAUTHORIZED_4_01;
+    }
+
+    #ifdef WITH_GROUPCOM
+    if(ctx->mode == OSCORE_GROUP &&
+      recipient->public_key == NULL) {
+      LOG_ERR("GROUP OSCORE: missing recipient public key\n");
+      return UNAUTHORIZED_4_01;
+    }
+    #endif
+
+    LOG_DBG("OSCORE: request recipient selected\n");
+
     /*4 Verify the ‘Partial IV’ parameter using the Replay Window, as described in Section 7.4. */
-    if(!oscore_validate_sender_seq(&ctx->recipient_context, cose)) {
+    if(!oscore_validate_sender_seq(recipient, cose)) {
       LOG_WARN("OSCORE Replayed or old message\n");
       coap_error_message = "Replay detected";
       return UNAUTHORIZED_4_01;
     }
 
-    cose_encrypt0_set_key(cose, ctx->recipient_context.recipient_key, COSE_algorithm_AES_CCM_16_64_128_KEY_LEN);
+    cose_encrypt0_set_key(
+      cose,
+      recipient->recipient_key,
+      COSE_algorithm_AES_CCM_16_64_128_KEY_LEN);
   } else { /* Message is a response */
 
     /* try and find this exchange */
@@ -384,6 +438,75 @@ oscore_decode_message(coap_message_t *coap_pkt)
       return UNAUTHORIZED_4_01;
     }
 
+    #ifdef WITH_GROUPCOM
+      if(ctx->mode == OSCORE_GROUP) {
+
+        const uint8_t *response_kid = NULL;
+        const uint8_t *response_gid = NULL;
+
+        uint8_t response_kid_len =
+            cose_encrypt0_get_key_id(
+                cose,
+                &response_kid);
+
+        uint8_t response_gid_len =
+            cose_encrypt0_get_kid_context(
+                cose,
+                &response_gid);
+
+        if(response_gid == NULL ||
+          ctx->gid == NULL ||
+          response_gid_len == 0 ||
+          response_gid_len != ctx->gid_len ||
+          memcmp(response_gid,
+                  ctx->gid,
+                  response_gid_len) != 0) {
+
+          LOG_ERR("GROUP OSCORE: invalid response Group ID\n");
+          return UNAUTHORIZED_4_01;
+        }
+
+        if(response_kid == NULL ||
+          response_kid_len == 0) {
+
+          LOG_ERR("GROUP OSCORE: missing response KID\n");
+          return UNAUTHORIZED_4_01;
+        }
+
+        recipient = oscore_find_recipient(
+            ctx,
+            response_kid,
+            response_kid_len);
+
+        if(recipient == NULL) {
+          LOG_ERR("GROUP OSCORE: unknown response sender\n");
+          return UNAUTHORIZED_4_01;
+        }
+
+        if(recipient->public_key == NULL) {
+          LOG_ERR("GROUP OSCORE: missing response public key\n");
+          return UNAUTHORIZED_4_01;
+        }
+
+        printf("OSCORE_RECIPIENT_SELECTED,"
+              "type=response,kid=0x");
+
+        for(uint8_t i = 0;
+            i < recipient->recipient_id_len;
+            i++) {
+          printf("%02X",
+                (unsigned)recipient->recipient_id[i]);
+        }
+
+        printf("\n");
+
+      } else {
+        recipient = &ctx->recipient_context;
+      }
+  #else
+      recipient = &ctx->recipient_context;
+  #endif
+
     LOG_DBG("cose->partial_iv_len == %"PRIu16" (%"PRIu64")\n", cose->partial_iv_len, seq);
 
     /* If message contains a partial IV, the received is used. */
@@ -393,7 +516,12 @@ oscore_decode_message(coap_message_t *coap_pkt)
     }
   }
 
-  oscore_populate_cose(coap_pkt, cose, ctx, false);
+  oscore_populate_cose(
+    coap_pkt,
+    cose,
+    ctx,
+    false,
+    recipient);
   coap_pkt->security_context = ctx;
 
   nanocbor_encoder_t aad_enc;
@@ -451,7 +579,7 @@ if(encrypt_len <= COSE_algorithm_AES_CCM_16_64_128_TAG_LEN) {
   if(res <= 0) {
     LOG_ERR("OSCORE Decryption Failure, result code: %d\n", res);
     if(coap_is_request(coap_pkt)) {
-      oscore_sliding_window_rollback(&ctx->recipient_context.sliding_window);
+      oscore_sliding_window_rollback(&recipient->sliding_window);
       coap_error_message = "Decryption failure";
       return BAD_REQUEST_4_00;
     } else {
@@ -497,7 +625,10 @@ if(encrypt_len <= COSE_algorithm_AES_CCM_16_64_128_TAG_LEN) {
         return INTERNAL_SERVER_ERROR_5_00;
       }
 
-    oscore_populate_sign(coap_is_request(coap_pkt), sign, ctx);
+    oscore_populate_sign(
+      sign,
+      ctx,
+      recipient);
 
     nanocbor_encoder_t sig_enc;
 
@@ -542,7 +673,12 @@ if(encrypt_len <= COSE_algorithm_AES_CCM_16_64_128_TAG_LEN) {
 }
 
 static void
-oscore_populate_cose(const coap_message_t *pkt, cose_encrypt0_t *cose, const oscore_ctx_t *ctx, bool sending)
+oscore_populate_cose(
+    const coap_message_t *pkt,
+    cose_encrypt0_t *cose,
+    const oscore_ctx_t *ctx,
+    bool sending,
+    const oscore_recipient_ctx_t *recipient)
 {
   cose_encrypt0_set_alg(cose, ctx->alg);
 
@@ -551,11 +687,22 @@ oscore_populate_cose(const coap_message_t *pkt, cose_encrypt0_t *cose, const osc
     cose->partial_iv_len = u64tob(ctx->sender_context.seq, cose->partial_iv);
     cose_encrypt0_set_key_id(cose, ctx->sender_context.sender_id, ctx->sender_context.sender_id_len);
     cose_encrypt0_set_key(cose, ctx->sender_context.sender_key, COSE_algorithm_AES_CCM_16_64_128_KEY_LEN);
-  } else {
-    cose_encrypt0_set_key_id(cose, ctx->recipient_context.recipient_id, ctx->recipient_context.recipient_id_len);
-    cose_encrypt0_set_key(cose, ctx->recipient_context.recipient_key, COSE_algorithm_AES_CCM_16_64_128_KEY_LEN);
+  } else { /* receiving */
+ 
+    assert(recipient != NULL);
+
+    cose_encrypt0_set_key_id(
+        cose,
+        recipient->recipient_id,
+        recipient->recipient_id_len);
+
+    cose_encrypt0_set_key(
+        cose,
+        recipient->recipient_key,
+        COSE_algorithm_AES_CCM_16_64_128_KEY_LEN);
   }
 #else
+  (void)recipient; /* unused */
   if(coap_is_request(pkt)) {
     if(sending){
       cose->partial_iv_len = u64tob(ctx->sender_context.seq, cose->partial_iv);
@@ -627,7 +774,12 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
     return PACKET_SERIALIZATION_ERROR;
   }
 
-  oscore_populate_cose(coap_pkt, cose, coap_pkt->security_context, true);
+  oscore_populate_cose(
+      coap_pkt,
+      cose,
+      ctx,
+      true,
+      NULL);
 
   /* 2 Compose the AAD and the plaintext, as described in Sections 5.3 and 5.4.*/
   size_t plaintext_len = oscore_serializer(coap_pkt, content_buffer, ROLE_CONFIDENTIAL);
@@ -931,25 +1083,25 @@ oscore_init(void)
 
 #ifdef WITH_GROUPCOM
 /* Sets alg and keys in COSE SIGN  */
-void
-oscore_populate_sign(bool coap_is_request,
-                     cose_sign1_t *sign,
-                     oscore_ctx_t *ctx)
+static void
+oscore_populate_sign(
+    cose_sign1_t *sign,
+    oscore_ctx_t *ctx,
+    const oscore_recipient_ctx_t *recipient)
 {
-  /* Verification is independent of request/response. */
-  (void)coap_is_request;
+  assert(recipient != NULL);
+  assert(recipient->public_key != NULL);
 
   cose_sign1_set_alg(
       sign,
       ctx->counter_signature_algorithm,
       ctx->counter_signature_parameters);
 
-  /* Use the remote sender's public key for verification. */
   cose_sign1_set_public_key(
       sign,
-      ctx->recipient_context.public_key);
+      recipient->public_key);
 
-  LOG_DBG("VERIFY: using recipient public key\n");
+  LOG_DBG("VERIFY: using selected recipient public key\n");
 }
 //
 // oscore_prepare_sig_structure
