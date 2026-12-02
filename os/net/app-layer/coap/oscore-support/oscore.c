@@ -424,8 +424,24 @@ oscore_decode_message(coap_message_t *coap_pkt)
     const uint64_t seq = exchange->seq;
     ctx = exchange->context;
 
-    /* Remove it, as we are done with this round of communication */
-    oscore_remove_exchange(coap_pkt->token, coap_pkt->token_len);
+    #ifdef WITH_GROUPCOM
+        if(ctx != NULL && ctx->mode == OSCORE_GROUP) {
+
+          printf("GROUP_OSCORE_EXCHANGE_RETAINED,"
+                "seq=%llu,token_len=%u\n",
+                (unsigned long long)seq,
+                (unsigned)coap_pkt->token_len);
+
+        } else {
+          oscore_remove_exchange(
+              coap_pkt->token,
+              coap_pkt->token_len);
+        }
+    #else
+        oscore_remove_exchange(
+            coap_pkt->token,
+            coap_pkt->token_len);
+    #endif
 
     /* Check that the context is valid */
     if (ctx == NULL) {

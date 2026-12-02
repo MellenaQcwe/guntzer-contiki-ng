@@ -115,6 +115,12 @@ typedef struct oscore_exchange {
   uint64_t seq;
   uint8_t token[COAP_TOKEN_LEN];
   uint8_t token_len;
+
+#ifdef WITH_GROUPCOM
+  uint32_t received_responses;
+  uint8_t response_count;
+#endif
+
 } oscore_exchange_t;
 
 void oscore_ctx_store_init(void);

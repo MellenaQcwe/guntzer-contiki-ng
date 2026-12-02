@@ -344,6 +344,12 @@ oscore_set_exchange(const uint8_t *token, uint8_t token_len, uint64_t seq, oscor
 
   oscore_exchange_t *new_exchange = memb_alloc(&exchange_memb);
   if (new_exchange == NULL) {
+    #ifdef WITH_GROUPCOM
+    if(context != NULL && context->mode == OSCORE_GROUP) {
+      LOG_ERR("GROUP OSCORE: exchange store full\n");
+      return false;
+    }
+    #endif
     /* If we are at capacity for Endpoint <-> Context associations: */
     LOG_WARN("oscore_set_exchange: out of memory, will try to make room\n");
 
@@ -365,6 +371,11 @@ oscore_set_exchange(const uint8_t *token, uint8_t token_len, uint64_t seq, oscor
   new_exchange->token_len = token_len;
   new_exchange->seq = seq;
   new_exchange->context = context;
+
+  #ifdef WITH_GROUPCOM
+    new_exchange->received_responses = 0;
+    new_exchange->response_count = 0;
+  #endif
 
   /* Add to end of the exchange list */
   list_add(exchange_list, new_exchange);
