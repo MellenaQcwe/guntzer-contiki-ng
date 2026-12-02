@@ -59,6 +59,13 @@
 #define OSCORE_MAX_ID_CONTEXT_LEN 3
 #endif
 
+#ifdef WITH_GROUPCOM
+#ifndef OSCORE_MAX_EXTRA_RECIPIENTS
+#define OSCORE_MAX_EXTRA_RECIPIENTS 31
+#endif
+MEMB(recipient_memb, oscore_recipient_ctx_t, OSCORE_MAX_EXTRA_RECIPIENTS);
+#endif
+
 MEMB(exchange_memb, oscore_exchange_t, TOKEN_SEQ_NUM);
 
 LIST(common_context_list);
@@ -77,6 +84,9 @@ void
 oscore_ctx_store_init(void)
 {
   list_init(common_context_list);
+#ifdef WITH_GROUPCOM
+  memb_init(&recipient_memb);
+#endif
 }
 
 static uint8_t
@@ -174,6 +184,12 @@ oscore_derive_ctx(oscore_ctx_t *common_ctx,
 #ifdef WITH_GROUPCOM 
   common_ctx->gid = gid;
   common_ctx->gid_len = gid_len;
+  common_ctx->master_salt = master_salt;
+  common_ctx->master_salt_len = master_salt_len;
+  common_ctx->id_context = id_context;
+  common_ctx->id_context_len = id_context_len;
+  common_ctx->recipient_context.next_recipient = NULL;
+  common_ctx->recipient_chain = &common_ctx->recipient_context;
 #endif
 
   common_ctx->sender_context.sender_id = sid;
@@ -191,6 +207,15 @@ oscore_derive_ctx(oscore_ctx_t *common_ctx,
 void
 oscore_free_ctx(oscore_ctx_t *ctx)
 {
+#ifdef WITH_GROUPCOM
+  oscore_recipient_ctx_t *recipient = ctx->recipient_context.next_recipient;
+  while(recipient != NULL) {
+    oscore_recipient_ctx_t *next = recipient->next_recipient;
+    memset(recipient, 0, sizeof(*recipient));
+    memb_free(&recipient_memb, recipient);
+    recipient = next;
+  }
+#endif
   list_remove(common_context_list, ctx); 
   memset(ctx, 0, sizeof(*ctx));
 }
@@ -206,6 +231,82 @@ oscore_find_ctx_by_rid(const uint8_t *rid, uint8_t rid_len)
   }
   return NULL;
 } 
+
+#ifdef WITH_GROUPCOM
+oscore_recipient_ctx_t *
+oscore_find_recipient(const oscore_ctx_t *ctx,
+                      const uint8_t *rid, uint8_t rid_len)
+{
+  if(ctx == NULL || rid == NULL || rid_len == 0) {
+    return NULL;
+  }
+  for(oscore_recipient_ctx_t *r = ctx->recipient_chain;
+      r != NULL; r = r->next_recipient) {
+    if(bytes_equal(r->recipient_id, r->recipient_id_len, rid, rid_len)) {
+      return r;
+    }
+  }
+  return NULL;
+}
+
+oscore_recipient_ctx_t *
+oscore_add_recipient(oscore_ctx_t *ctx, uint8_t *rid, uint8_t rid_len)
+{
+  uint8_t info[INFO_BUFFER_LENGTH];
+  uint8_t info_len;
+  oscore_recipient_ctx_t *r;
+
+  if(ctx == NULL || ctx->mode != OSCORE_GROUP ||
+     rid == NULL || rid_len == 0 ||
+     rid_len > OSCORE_SENDER_ID_MAX_SUPPORTED_LEN ||
+     ctx->id_context_len > OSCORE_MAX_ID_CONTEXT_LEN ||
+     bytes_equal(ctx->sender_context.sender_id,
+                 ctx->sender_context.sender_id_len, rid, rid_len) ||
+     oscore_find_recipient(ctx, rid, rid_len) != NULL) {
+    return NULL;
+  }
+
+  info_len = compose_info(info, sizeof(info), ctx->alg,
+                          rid, rid_len, ctx->id_context,
+                          ctx->id_context_len, "Key", CONTEXT_KEY_LEN);
+  if(info_len == 0 || info_len > sizeof(info)) {
+    return NULL;
+  }
+  r = memb_alloc(&recipient_memb);
+  if(r == NULL) {
+    return NULL;
+  }
+  memset(r, 0, sizeof(*r));
+  r->recipient_id = rid;
+  r->recipient_id_len = rid_len;
+  r->curve = ctx->sender_context.curve;
+  hkdf(ctx->master_salt, ctx->master_salt_len,
+       ctx->master_secret, ctx->master_secret_len,
+       info, info_len, r->recipient_key, CONTEXT_KEY_LEN);
+  oscore_sliding_window_init(&r->sliding_window);
+  r->next_recipient = ctx->recipient_context.next_recipient;
+  ctx->recipient_context.next_recipient = r;
+  return r;
+}
+
+oscore_ctx_t *
+oscore_find_group_context(const uint8_t *gid, uint8_t gid_len,
+                          const uint8_t *rid, uint8_t rid_len)
+{
+  if(gid == NULL || gid_len == 0) {
+    return NULL;
+  }
+  for(oscore_ctx_t *ctx = list_head(common_context_list);
+      ctx != NULL; ctx = list_item_next(ctx)) {
+    if(ctx->mode == OSCORE_GROUP && ctx->gid != NULL &&
+       bytes_equal(ctx->gid, ctx->gid_len, gid, gid_len) &&
+       oscore_find_recipient(ctx, rid, rid_len) != NULL) {
+      return ctx;
+    }
+  }
+  return NULL;
+}
+#endif /* WITH_GROUPCOM */
 
 /* Token <=> SEQ association */
 void

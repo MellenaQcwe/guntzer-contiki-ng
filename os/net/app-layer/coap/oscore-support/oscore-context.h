@@ -79,7 +79,7 @@ typedef struct oscore_recipient_ctx {
 #ifdef WITH_GROUPCOM
   const uint8_t *public_key;
   COSE_Elliptic_Curves_t curve;
-  //struct oscore_recipient_ctx *next_recipient; /* This field allows recipient chaining */
+  struct oscore_recipient_ctx *next_recipient; /* This field allows recipient chaining */
 #endif /* WITH_GROUPCOM */
 
   oscore_sliding_window_t sliding_window;
@@ -96,6 +96,10 @@ typedef struct oscore_ctx {
   const uint8_t *gid;
   uint8_t gid_len;
   oscore_recipient_ctx_t *recipient_chain;
+  const uint8_t *master_salt;
+  uint8_t master_salt_len;
+  const uint8_t *id_context;
+  uint8_t id_context_len;
   int8_t counter_signature_algorithm;
   int8_t counter_signature_parameters;
   uint8_t mode;   /* OSCORE_SINGLE or OSCORE_GROUP  */
@@ -127,6 +131,14 @@ oscore_add_group_keys(oscore_ctx_t *ctx,
 oscore_recipient_ctx_t *
 oscore_add_recipient(oscore_ctx_t *ctx, 
         uint8_t *rid, uint8_t rid_len);
+
+oscore_recipient_ctx_t *
+oscore_find_recipient(const oscore_ctx_t *ctx,
+                      const uint8_t *rid, uint8_t rid_len);
+
+oscore_ctx_t *
+oscore_find_group_context(const uint8_t *gid, uint8_t gid_len,
+                          const uint8_t *rid, uint8_t rid_len);
 
 void oscore_derive_ctx(oscore_ctx_t *common_ctx,
   const uint8_t *master_secret, uint8_t master_secret_len,
