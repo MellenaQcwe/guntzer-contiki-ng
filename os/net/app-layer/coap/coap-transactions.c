@@ -112,10 +112,12 @@ coap_new_transaction(uint16_t mid, const coap_endpoint_t *endpoint)
     t->mid = mid;
     t->retrans_counter = 0;
 
-    #ifdef WITH_GROUPCOM
+  #ifdef WITH_GROUPCOM
     t->group_multicast = 0;
     t->group_token_len = 0;
-    #endif /* WITH_GROUPCOM */
+    t->group_expected_bitmap = 0;
+    t->group_collection_started = 0;
+  #endif /* WITH_GROUPCOM */
 
     /* save client address */
     coap_endpoint_copy(&t->endpoint, endpoint);
@@ -174,6 +176,12 @@ coap_send_transaction(coap_transaction_t *t)
 #ifdef WITH_GROUPCOM
     if(t->group_multicast) {
 
+      if(t->group_collection_started) {
+        LOG_WARN(
+            "GROUP_OSCORE_COLLECTION_ALREADY_STARTED\n");
+        return;
+      }
+
       if(COAP_TYPE_NON !=
          ((COAP_HEADER_TYPE_MASK & t->message[0]) >>
           COAP_HEADER_TYPE_POSITION)) {
@@ -197,6 +205,16 @@ coap_send_transaction(coap_transaction_t *t)
     coap_timer_set(
         &t->retrans_timer,
         GROUP_OSCORE_COLLECTION_TIMEOUT_MS);
+
+    t->group_collection_started = 1;
+
+    LOG_INFO(
+        "GROUP_OSCORE_COLLECTION_STARTED,"
+        "mid=%u,expected_bitmap=0x%08lx,"
+        "timeout_ms=%lu\n",
+        (unsigned)t->mid,
+        (unsigned long)t->group_expected_bitmap,
+        (unsigned long)GROUP_OSCORE_COLLECTION_TIMEOUT_MS);
 
     LOG_INFO(
         "GROUP_OSCORE_MULTICAST_TRANSACTION_RETAINED,"

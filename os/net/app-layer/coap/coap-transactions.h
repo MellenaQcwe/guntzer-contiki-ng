@@ -76,6 +76,9 @@ typedef struct coap_transaction {
   uint8_t group_multicast;
   uint8_t group_token[COAP_TOKEN_LEN];
   uint8_t group_token_len;
+
+  uint32_t group_expected_bitmap;
+  uint8_t group_collection_started;
 #endif /* WITH_GROUPCOM */
 
   coap_resource_response_handler_t callback;

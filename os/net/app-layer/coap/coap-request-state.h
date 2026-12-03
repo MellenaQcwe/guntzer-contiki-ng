@@ -71,6 +71,12 @@ typedef struct coap_request_state {
   uint8_t group_multicast;
   uint8_t group_response_count;
   uint8_t group_expected_responses;
+
+  uint32_t group_expected_bitmap;
+  uint32_t group_received_bitmap;
+  uint32_t group_missing_bitmap;
+
+  uint8_t group_collection_timed_out;
 #endif /* WITH_GROUPCOM */
 
 } coap_request_state_t;

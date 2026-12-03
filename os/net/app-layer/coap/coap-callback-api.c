@@ -97,6 +97,149 @@ group_oscore_close_exchange(coap_request_state_t *state)
       state->request->token,
       state->request->token_len);
 }
+/*---------------------------------------------------------------------------*/
+static uint8_t
+group_oscore_bitmap_count(uint32_t bitmap)
+{
+  uint8_t count = 0;
+
+  while(bitmap != 0) {
+    count += (uint8_t)(bitmap & UINT32_C(1));
+    bitmap >>= 1;
+  }
+
+  return count;
+}
+/*---------------------------------------------------------------------------*/
+static int
+group_oscore_configure_collection(
+    coap_request_state_t *state)
+{
+  oscore_ctx_t *context;
+  oscore_recipient_ctx_t *recipient;
+  uint32_t bitmap = 0;
+
+  if(state == NULL || state->request == NULL) {
+    return 0;
+  }
+
+  context = state->request->security_context;
+
+  if(context == NULL ||
+     context->mode != OSCORE_GROUP) {
+    return 0;
+  }
+
+  recipient = context->recipient_chain;
+
+  while(recipient != NULL) {
+
+    /*
+     * Include only registered recipients with
+     * configured verification public keys.
+     */
+    if(recipient->public_key != NULL) {
+
+      if(recipient->recipient_index >= 32) {
+        return 0;
+      }
+
+      bitmap |= UINT32_C(1)
+                << recipient->recipient_index;
+    }
+
+    recipient = recipient->next_recipient;
+  }
+
+  if(bitmap == 0) {
+    LOG_ERR(
+        "GROUP_OSCORE_NO_EXPECTED_RECIPIENTS\n");
+    return 0;
+  }
+
+  state->group_expected_bitmap = bitmap;
+  state->group_received_bitmap = 0;
+  state->group_missing_bitmap = bitmap;
+
+  state->group_expected_responses =
+      group_oscore_bitmap_count(bitmap);
+
+  state->group_response_count = 0;
+  state->group_collection_timed_out = 0;
+
+  LOG_INFO(
+      "GROUP_OSCORE_COLLECTION_CONFIGURED,"
+      "expected=%u,bitmap=0x%08lx\n",
+      (unsigned)state->group_expected_responses,
+      (unsigned long)bitmap);
+
+  return 1;
+}
+/*---------------------------------------------------------------------------*/
+static void
+group_oscore_finish_collection(
+    coap_callback_request_state_t *callback_state,
+    uint8_t timed_out)
+{
+  coap_request_state_t *state =
+      &callback_state->state;
+
+  state->group_missing_bitmap =
+      state->group_expected_bitmap &
+      ~state->group_received_bitmap;
+
+  state->group_response_count =
+      group_oscore_bitmap_count(
+          state->group_received_bitmap &
+          state->group_expected_bitmap);
+
+  state->group_collection_timed_out = timed_out;
+
+  LOG_INFO(
+      "GROUP_OSCORE_COLLECTION_FINISHED,"
+      "reason=%s,expected=%u,responses=%u,"
+      "missing=%u,expected_bitmap=0x%08lx,"
+      "received_bitmap=0x%08lx,"
+      "missing_bitmap=0x%08lx\n",
+      timed_out ? "deadline" : "all_received",
+      (unsigned)state->group_expected_responses,
+      (unsigned)state->group_response_count,
+      (unsigned)group_oscore_bitmap_count(
+          state->group_missing_bitmap),
+      (unsigned long)state->group_expected_bitmap,
+      (unsigned long)state->group_received_bitmap,
+      (unsigned long)state->group_missing_bitmap);
+
+  /*
+   * On early completion the transaction
+   * is still allocated.
+   *
+   * On timeout it has already been freed.
+   */
+  if(state->transaction != NULL) {
+
+    coap_clear_transaction(state->transaction);
+    state->transaction = NULL;
+  }
+
+  group_oscore_close_exchange(state);
+
+  state->group_multicast = 0;
+  state->response = NULL;
+
+  if(timed_out && state->group_response_count == 0) {
+
+    state->status =
+        COAP_REQUEST_STATUS_TIMEOUT;
+
+  } else {
+
+    state->status =
+        COAP_REQUEST_STATUS_FINISHED;
+  }
+
+  callback_state->callback(callback_state);
+}
 #endif /* WITH_GROUPCOM */
 
 /*---------------------------------------------------------------------------*/
@@ -116,6 +259,8 @@ progress_request(coap_callback_request_state_t *callback_state) {
     if(state->group_multicast) {
 
       state->transaction->group_multicast = 1;
+
+      state->transaction->group_expected_bitmap = state->group_expected_bitmap;
 
       state->transaction->group_token_len =
           request->token_len;
@@ -185,61 +330,34 @@ coap_request_callback(void *callback_data, coap_message_t *response)
   if(state->group_multicast) {
 
     oscore_exchange_t *exchange;
+    uint32_t mask;
+    uint8_t all_received;
 
     exchange = oscore_get_exchange(
         state->request->token,
         state->request->token_len);
 
     /*
-     * A NULL response indicates that the
-     * collection timer has expired.
-     *
-     * The transaction has already been freed
-     * by group_oscore_collection_timeout().
+     * The timeout handler has already
+     * released the transaction.
      */
     if(response == NULL) {
 
       state->transaction = NULL;
 
-      if(exchange != NULL &&
-         exchange->context ==
-             state->request->security_context) {
-
-        state->group_response_count =
-            exchange->response_count;
-      }
-
-      LOG_INFO(
-          "GROUP_OSCORE_COLLECTION_FINISHED,"
-          "responses=%u\n",
-          (unsigned)state->group_response_count);
-
-      group_oscore_close_exchange(state);
-
-      state->group_multicast = 0;
-      state->response = NULL;
-
-      if(state->group_response_count == 0) {
-
-        state->status =
-            COAP_REQUEST_STATUS_TIMEOUT;
-
-      } else {
-
-        state->status =
-            COAP_REQUEST_STATUS_FINISHED;
-      }
-
-      callback_state->callback(callback_state);
+      group_oscore_finish_collection(
+          callback_state, 1);
 
       return;
     }
 
     /*
-     * Accept only responses belonging to the
-     * original authenticated group exchange.
+     * Validate the authenticated response
+     * against the original exchange.
      */
     if(exchange == NULL ||
+       state->transaction == NULL ||
+       !state->transaction->group_collection_started ||
        response->security_context == NULL ||
        response->security_context->mode != OSCORE_GROUP ||
        response->security_context !=
@@ -254,48 +372,74 @@ coap_request_callback(void *callback_data, coap_message_t *response)
           "GROUP_OSCORE_COLLECTION_RESPONSE_REJECTED\n");
 
       state->response = NULL;
-
       return;
     }
 
-    uint32_t mask =
-        UINT32_C(1) << response->group_recipient_index;
+    mask = UINT32_C(1)
+           << response->group_recipient_index;
 
-    if((exchange->received_responses & mask) == 0) {
+    /*
+     * The response must have been accepted
+     * by the authenticated CoAP engine.
+     */
+    if((exchange->received_responses & mask) == 0 ||
+       (state->group_expected_bitmap & mask) == 0 ||
+       (state->group_received_bitmap & mask) != 0) {
 
       LOG_WARN(
-          "GROUP_OSCORE_COLLECTION_UNTRACKED_RESPONSE\n");
+          "GROUP_OSCORE_COLLECTION_UNEXPECTED_RESPONSE\n");
 
       state->response = NULL;
-
       return;
     }
 
+    state->group_received_bitmap |= mask;
+
     state->group_response_count =
-        exchange->response_count;
+        group_oscore_bitmap_count(
+            state->group_received_bitmap);
+
+    state->group_missing_bitmap =
+        state->group_expected_bitmap &
+        ~state->group_received_bitmap;
+
+    all_received =
+        (state->group_missing_bitmap == 0);
 
     LOG_INFO(
         "GROUP_OSCORE_COLLECTION_RESPONSE,"
-        "index=%u,count=%u,bitmap=0x%08lx\n",
+        "index=%u,count=%u,bitmap=0x%08lx,"
+        "missing_bitmap=0x%08lx\n",
         (unsigned)response->group_recipient_index,
         (unsigned)state->group_response_count,
-        (unsigned long)exchange->received_responses);
+        (unsigned long)state->group_received_bitmap,
+        (unsigned long)state->group_missing_bitmap);
 
     /*
-     * Deliver the individual response without
-     * closing the transaction or exchange.
+     * Deliver the authenticated response
+     * to the application.
      */
-    state->status = COAP_REQUEST_STATUS_RESPONSE;
+    state->status =
+        COAP_REQUEST_STATUS_RESPONSE;
 
     callback_state->callback(callback_state);
 
     state->response = NULL;
 
+    /*
+     * Finish immediately when every
+     * expected recipient has responded.
+     */
+    if(all_received) {
+
+      group_oscore_finish_collection(
+          callback_state, 0);
+    }
+
     return;
   }
-
-#endif /* WITH_GROUPCOM */
-
+  #endif /* WITH_GROUPCOM */
+  
   if(!state->response) {
     LOG_WARN("Server not responding giving up...\n");
 
@@ -394,11 +538,17 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
   state->remote_endpoint = endpoint;
   callback_state->callback = callback;
 
-  #ifdef WITH_GROUPCOM
+ #ifdef WITH_GROUPCOM
   state->group_multicast = 0;
   state->group_response_count = 0;
   state->group_expected_responses = 0;
-  #endif /* WITH_GROUPCOM */
+
+  state->group_expected_bitmap = 0;
+  state->group_received_bitmap = 0;
+  state->group_missing_bitmap = 0;
+
+  state->group_collection_timed_out = 0;
+#endif /* WITH_GROUPCOM */
 
 #if defined(WITH_OSCORE) && defined(OSCORE_EP_CTX_ASSOCIATION)
   const char *uri;
@@ -458,6 +608,14 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
 
       LOG_ERR(
           "GROUP_OSCORE_MULTICAST_TOKEN_IN_USE\n");
+
+      return 0;
+    }
+
+    if(!group_oscore_configure_collection(state)) {
+
+      LOG_ERR(
+          "GROUP_OSCORE_COLLECTION_CONFIGURATION_FAILED\n");
 
       return 0;
     }

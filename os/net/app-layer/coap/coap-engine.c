@@ -301,44 +301,69 @@ coap_receive(const coap_endpoint_t *src,
 
         if(group_transaction != NULL) {
 
-            if(message->type != COAP_TYPE_NON) {
-                LOG_WARN(
-                    "GROUP_OSCORE_INVALID_MULTICAST_RESPONSE_TYPE\n");
-                return 0;
-            }
-
-            LOG_INFO(
-                "GROUP_OSCORE_RESPONSE_TOKEN_MATCH,"
-                "request_mid=%u,response_mid=%u,index=%u\n",
-                (unsigned)group_transaction->mid,
-                (unsigned)message->mid,
-                (unsigned)index);
-        }
-
-        mask = UINT32_C(1) << index;
-
-        /* Reject an already-counted authenticated recipient. */
-        if((exchange->received_responses & mask) != 0) {
+          if(!group_transaction->group_collection_started ||
+          coap_timer_expired(
+              &group_transaction->retrans_timer)) {
 
             LOG_WARN(
-                "GROUP_OSCORE_RESPONSE_DUPLICATE,index=%u\n",
+                "GROUP_OSCORE_COLLECTION_NOT_ACTIVE\n");
+
+            return 0;
+        }
+
+        if((group_transaction->group_expected_bitmap &
+            (UINT32_C(1) << index)) == 0) {
+
+            LOG_WARN(
+                "GROUP_OSCORE_UNEXPECTED_RECIPIENT,"
+                "index=%u\n",
                 (unsigned)index);
 
             return 0;
         }
 
-        /* Record the newly authenticated recipient. */
-        exchange->received_responses |= mask;
-        exchange->response_count++;
+        if(message->type != COAP_TYPE_NON) {
+            LOG_WARN(
+                "GROUP_OSCORE_INVALID_MULTICAST_RESPONSE_TYPE\n");
+            return 0;
+        }
 
         LOG_INFO(
-            "GROUP_OSCORE_RESPONSE_ACCEPTED,"
-            "index=%u,count=%u,bitmap=0x%08lx\n",
-            (unsigned)index,
-            (unsigned)exchange->response_count,
-            (unsigned long)exchange->received_responses);
+            "GROUP_OSCORE_RESPONSE_TOKEN_MATCH,"
+            "request_mid=%u,response_mid=%u,index=%u\n",
+            (unsigned)group_transaction->mid,
+            (unsigned)message->mid,
+            (unsigned)index);
+
+      } /* End multicast-specific validation */
+
+      mask = UINT32_C(1) << index;
+
+      /* Reject an already-counted authenticated recipient. */
+      if((exchange->received_responses & mask) != 0) {
+
+          LOG_WARN(
+              "GROUP_OSCORE_RESPONSE_DUPLICATE,index=%u\n",
+              (unsigned)index);
+
+          return 0;
+      }
+
+      /* Record the newly authenticated recipient. */
+      exchange->received_responses |= mask;
+      exchange->response_count++;
+
+      LOG_INFO(
+          "GROUP_OSCORE_RESPONSE_ACCEPTED,"
+          "index=%u,count=%u,bitmap=0x%08lx\n",
+          (unsigned)index,
+          (unsigned)exchange->response_count,
+          (unsigned long)exchange->received_responses);
     }
     #endif /* WITH_GROUPCOM */
+
+    /*TODO duplicates suppression, if required by application */
+    /*TODO duplicates suppression, if required by application */
 
     /*TODO duplicates suppression, if required by application */
     LOG_DBG("  Parsed: v %u, t %u, tkl %u, c %u, mid %u\n", message->version,
