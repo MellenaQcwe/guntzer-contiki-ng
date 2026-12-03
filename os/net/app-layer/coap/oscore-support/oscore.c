@@ -287,7 +287,7 @@ oscore_decode_message(coap_message_t *coap_pkt)
   cose_encrypt0_t cose[1];
   oscore_ctx_t *ctx = NULL;
   oscore_recipient_ctx_t *recipient = NULL;
-  uint8_t aad_buffer[35];
+  uint8_t aad_buffer[64];
   uint8_t nonce_buffer[COSE_algorithm_AES_CCM_16_64_128_IV_LEN];
   uint8_t seq_buffer[CONTEXT_SEQ_LEN];
   cose_encrypt0_init(cose);
@@ -390,6 +390,35 @@ oscore_decode_message(coap_message_t *coap_pkt)
     #endif
 
     LOG_DBG("OSCORE: request recipient selected\n");
+
+    #ifdef WITH_GROUPCOM
+    if(ctx->mode == OSCORE_GROUP) {
+
+      if(key_id == NULL ||
+         key_id_len == 0 ||
+         key_id_len > sizeof(coap_pkt->request_kid) ||
+         cose->partial_iv_len == 0 ||
+         cose->partial_iv_len >
+             sizeof(coap_pkt->request_piv)) {
+
+        LOG_ERR("GROUP OSCORE: invalid request binding\n");
+        return BAD_REQUEST_4_00;
+      }
+
+      memcpy(coap_pkt->request_kid,
+             key_id,
+             key_id_len);
+
+      coap_pkt->request_kid_len = key_id_len;
+
+      memcpy(coap_pkt->request_piv,
+             cose->partial_iv,
+             cose->partial_iv_len);
+
+      coap_pkt->request_piv_len =
+          cose->partial_iv_len;
+    }
+    #endif /* WITH_GROUPCOM */
 
     /*4 Verify the ‘Partial IV’ parameter using the Replay Window, as described in Section 7.4. */
     if(!oscore_validate_sender_seq(recipient, cose)) {
@@ -503,6 +532,45 @@ oscore_decode_message(coap_message_t *coap_pkt)
           LOG_ERR("GROUP OSCORE: missing response public key\n");
           return UNAUTHORIZED_4_01;
         }
+        
+        /* Recover the original request binding. */
+        uint8_t request_seq_buffer[sizeof(uint64_t)];
+
+        uint8_t request_seq_len =
+            u64tob(seq, request_seq_buffer);
+
+        if(ctx->sender_context.sender_id == NULL ||
+           ctx->sender_context.sender_id_len == 0 ||
+           ctx->sender_context.sender_id_len >
+               sizeof(coap_pkt->request_kid) ||
+           request_seq_len >
+               sizeof(coap_pkt->request_piv)) {
+
+          LOG_ERR("GROUP OSCORE: invalid stored request binding\n");
+          return UNAUTHORIZED_4_01;
+        }
+
+        memcpy(coap_pkt->request_kid,
+               ctx->sender_context.sender_id,
+               ctx->sender_context.sender_id_len);
+
+        coap_pkt->request_kid_len =
+            ctx->sender_context.sender_id_len;
+
+        memcpy(coap_pkt->request_piv,
+               request_seq_buffer,
+               request_seq_len);
+
+        coap_pkt->request_piv_len =
+            request_seq_len;
+
+        /* Group responses must carry their own Partial IV. */
+        if(cose->partial_iv_len == 0 ||
+           cose->partial_iv_len > 5) {
+
+          LOG_ERR("GROUP OSCORE: invalid response Partial IV\n");
+          return BAD_REQUEST_4_00;
+        }
 
         printf("OSCORE_RECIPIENT_SELECTED,"
               "type=response,kid=0x");
@@ -610,36 +678,45 @@ if(encrypt_len <= COSE_algorithm_AES_CCM_16_64_128_TAG_LEN) {
      uint8_t sig_buffer[sizeof(aad_buffer) + encrypt_len + 24];
      //TODO optimize so we dont have to do this twice
 
-     /* Construct signature AAD using the original Request KID. */
-      cose_encrypt0_t sig_cose = *cose;
+     
+    /* Construct signature AAD using original request binding. */
+    cose_encrypt0_t sig_cose = *cose;
 
-      if(!coap_is_request(coap_pkt)) {
-        cose_encrypt0_set_key_id(
-            &sig_cose,
-            ctx->sender_context.sender_id,
-            ctx->sender_context.sender_id_len);
-      }
+    cose_encrypt0_set_key_id(
+        &sig_cose,
+        coap_pkt->request_kid,
+        coap_pkt->request_kid_len);
 
-      LOG_DBG("SIGNATURE AAD REQUEST KID: ");
-      LOG_DBG_BYTES(sig_cose.key_id, sig_cose.key_id_len);
-      LOG_DBG_("\n");
+    cose_encrypt0_set_partial_iv(
+        &sig_cose,
+        coap_pkt->request_piv,
+        coap_pkt->request_piv_len);
 
-      nanocbor_encoder_t int_enc;
+    LOG_DBG("SIGNATURE AAD REQUEST KID: ");
+    LOG_DBG_BYTES(sig_cose.key_id, sig_cose.key_id_len);
+    LOG_DBG_("\n");
 
-      nanocbor_encoder_init(&int_enc,
-                            aad_buffer,
-                            sizeof(aad_buffer));
+    LOG_DBG("SIGNATURE AAD REQUEST PIV: ");
+    LOG_DBG_BYTES(sig_cose.partial_iv,
+                  sig_cose.partial_iv_len);
+    LOG_DBG_("\n");
 
-      if(oscore_prepare_int(
-          ctx,
-          &sig_cose,
-          coap_pkt->object_security,
-          coap_pkt->object_security_len,
-          &int_enc) != NANOCBOR_OK) {
+    nanocbor_encoder_t int_enc;
 
-        LOG_ERR("oscore_prepare_int failed\n");
-        return INTERNAL_SERVER_ERROR_5_00;
-      }
+    nanocbor_encoder_init(&int_enc,
+                          aad_buffer,
+                          sizeof(aad_buffer));
+
+    if(oscore_prepare_int(
+        ctx,
+        &sig_cose,
+        coap_pkt->object_security,
+        coap_pkt->object_security_len,
+        &int_enc) != NANOCBOR_OK) {
+
+      LOG_ERR("oscore_prepare_int failed\n");
+      return INTERNAL_SERVER_ERROR_5_00;
+    }
 
     oscore_populate_sign(
       sign,
@@ -780,7 +857,7 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
   uint8_t option_value_buffer[15]; /* When using Group-OSCORE this has to be global. */
   uint8_t content_buffer[COAP_MAX_CHUNK_SIZE + COSE_algorithm_AES_CCM_16_64_128_TAG_LEN];
 #endif /* not WITH_GROUPCOM */
-  uint8_t aad_buffer[35];
+  uint8_t aad_buffer[64];
   uint8_t nonce_buffer[COSE_algorithm_AES_CCM_16_64_128_IV_LEN];
 
   /*  1 Retrieve the Sender Context associated with the target resource. */
@@ -796,6 +873,38 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
       ctx,
       true,
       NULL);
+
+  #ifdef WITH_GROUPCOM
+  if(ctx->mode == OSCORE_GROUP &&
+     coap_is_request(coap_pkt)) {
+
+    if(cose->key_id == NULL ||
+       cose->key_id_len == 0 ||
+       cose->key_id_len >
+           sizeof(coap_pkt->request_kid) ||
+       cose->partial_iv_len == 0 ||
+       cose->partial_iv_len >
+           sizeof(coap_pkt->request_piv)) {
+
+      LOG_ERR("GROUP OSCORE: invalid outgoing request binding\n");
+      return PACKET_SERIALIZATION_ERROR;
+    }
+
+    memcpy(coap_pkt->request_kid,
+           cose->key_id,
+           cose->key_id_len);
+
+    coap_pkt->request_kid_len =
+        cose->key_id_len;
+
+    memcpy(coap_pkt->request_piv,
+           cose->partial_iv,
+           cose->partial_iv_len);
+
+    coap_pkt->request_piv_len =
+        cose->partial_iv_len;
+  }
+  #endif /* WITH_GROUPCOM */
 
   /* 2 Compose the AAD and the plaintext, as described in Sections 5.3 and 5.4.*/
   size_t plaintext_len = oscore_serializer(coap_pkt, content_buffer, ROLE_CONFIDENTIAL);
@@ -891,17 +1000,50 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
   cose_sign1_set_public_key(sign,
                           ctx->sender_context.public_key);
 
-  //When we are sending responses the Key-ID in the Signature AAD shall be the REQUEST Key ID.
-  if(!coap_is_request(coap_pkt)){ 
-    cose_encrypt0_set_key_id(cose, ctx->recipient_context.recipient_id, ctx->recipient_context.recipient_id_len);
+ /* Use original request binding for signature AAD. */
+  cose_encrypt0_t sig_cose = *cose;
+
+  if(ctx->mode == OSCORE_GROUP) {
+
+    cose_encrypt0_set_key_id(
+        &sig_cose,
+        coap_pkt->request_kid,
+        coap_pkt->request_kid_len);
+
+    cose_encrypt0_set_partial_iv(
+        &sig_cose,
+        coap_pkt->request_piv,
+        coap_pkt->request_piv_len);
+
+  } else if(!coap_is_request(coap_pkt)) {
+
+    cose_encrypt0_set_key_id(
+        &sig_cose,
+        ctx->recipient_context.recipient_id,
+        ctx->recipient_context.recipient_id_len);
   }
-  //prepare external_aad structure with algs, params, etc. to later populate the sig_structure
-  
+
   nanocbor_encoder_t int_enc;
   nanocbor_encoder_init(&int_enc, aad_buffer, sizeof(aad_buffer));
-  if (oscore_prepare_int(ctx, cose, coap_pkt->object_security, coap_pkt->object_security_len, &int_enc) != NANOCBOR_OK) {
+
+  LOG_DBG("SIGNATURE AAD REQUEST KID: ");
+  LOG_DBG_BYTES(sig_cose.key_id, sig_cose.key_id_len);
+  LOG_DBG_("\n");
+
+  LOG_DBG("SIGNATURE AAD REQUEST PIV: ");
+  LOG_DBG_BYTES(sig_cose.partial_iv,
+                sig_cose.partial_iv_len);
+  LOG_DBG_("\n");
+
+  if(oscore_prepare_int(
+    ctx,
+    &sig_cose,
+    coap_pkt->object_security,
+    coap_pkt->object_security_len,
+    &int_enc) != NANOCBOR_OK) {
+
     LOG_ERR("oscore_prepare_int failed\n");
-    return INTERNAL_SERVER_ERROR_5_00;
+    return PACKET_SERIALIZATION_ERROR;
   }
 
   nanocbor_encoder_t sig_enc;
@@ -955,7 +1097,7 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
 static int
 oscore_prepare_aad(const coap_message_t *coap_pkt, const cose_encrypt0_t *cose, nanocbor_encoder_t* enc, bool sending)
 {
-  uint8_t external_aad_buffer[25];
+  uint8_t external_aad_buffer[48];
 
   nanocbor_encoder_t aad_enc;
   nanocbor_encoder_init(&aad_enc, external_aad_buffer, sizeof(external_aad_buffer));
@@ -982,21 +1124,63 @@ oscore_prepare_aad(const coap_message_t *coap_pkt, const cose_encrypt0_t *cose, 
   NANOCBOR_CHECK(nanocbor_fmt_uint(&aad_enc, coap_pkt->security_context->alg)); /* Algorithm */
 #endif /*"WITH_GROUPCOM */
 
-  /* When sending responses. */
-  if(coap_is_request(coap_pkt)) {
-    NANOCBOR_CHECK(nanocbor_put_bstr(&aad_enc, cose->key_id, cose->key_id_len));
-  } else {
-    if (sending) {
-      NANOCBOR_CHECK(nanocbor_put_bstr(&aad_enc,
-        coap_pkt->security_context->recipient_context.recipient_id,
-        coap_pkt->security_context->recipient_context.recipient_id_len));
-    } else {
-      NANOCBOR_CHECK(nanocbor_put_bstr(&aad_enc,
-        coap_pkt->security_context->sender_context.sender_id,
-        coap_pkt->security_context->sender_context.sender_id_len));
+#ifdef WITH_GROUPCOM
+  if(coap_pkt->security_context->mode == OSCORE_GROUP) {
+
+    if(coap_pkt->request_kid_len == 0 ||
+       coap_pkt->request_kid_len >
+           sizeof(coap_pkt->request_kid) ||
+       coap_pkt->request_piv_len == 0 ||
+       coap_pkt->request_piv_len >
+           sizeof(coap_pkt->request_piv)) {
+
+      LOG_ERR("GROUP OSCORE: invalid request binding\n");
+      return -1;
     }
+
+    NANOCBOR_CHECK(nanocbor_put_bstr(
+        &aad_enc,
+        coap_pkt->request_kid,
+        coap_pkt->request_kid_len));
+
+    NANOCBOR_CHECK(nanocbor_put_bstr(
+        &aad_enc,
+        coap_pkt->request_piv,
+        coap_pkt->request_piv_len));
+
+  } else
+#endif /* WITH_GROUPCOM */
+  {
+    /* Preserve existing pairwise OSCORE behaviour. */
+
+    if(coap_is_request(coap_pkt)) {
+      NANOCBOR_CHECK(nanocbor_put_bstr(
+          &aad_enc,
+          cose->key_id,
+          cose->key_id_len));
+    } else {
+      if(sending) {
+        NANOCBOR_CHECK(nanocbor_put_bstr(
+            &aad_enc,
+            coap_pkt->security_context
+                ->recipient_context.recipient_id,
+            coap_pkt->security_context
+                ->recipient_context.recipient_id_len));
+      } else {
+        NANOCBOR_CHECK(nanocbor_put_bstr(
+            &aad_enc,
+            coap_pkt->security_context
+                ->sender_context.sender_id,
+            coap_pkt->security_context
+                ->sender_context.sender_id_len));
+      }
+    }
+
+    NANOCBOR_CHECK(nanocbor_put_bstr(
+        &aad_enc,
+        cose->partial_iv,
+        cose->partial_iv_len));
   }
-  NANOCBOR_CHECK(nanocbor_put_bstr(&aad_enc, cose->partial_iv, cose->partial_iv_len));
   NANOCBOR_CHECK(nanocbor_put_bstr(&aad_enc, NULL, 0)); /* Put integrety protected option, at present there are none. */
 
   const size_t external_aad_len = nanocbor_encoded_len(&aad_enc);

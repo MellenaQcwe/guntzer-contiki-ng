@@ -322,10 +322,31 @@ coap_receive(const coap_endpoint_t *src,
           coap_set_token(response, message->token, message->token_len);
         }
 
-#ifdef WITH_OSCORE 
-        if(coap_is_option(message, COAP_OPTION_OSCORE)){
-          coap_set_oscore(response, message->security_context);
-        }
+#ifdef WITH_OSCORE
+  if(coap_is_option(message, COAP_OPTION_OSCORE)) {
+    coap_set_oscore(response, message->security_context);
+
+#ifdef WITH_GROUPCOM
+    if(message->security_context != NULL &&
+      message->security_context->mode == OSCORE_GROUP) {
+
+      memcpy(response->request_kid,
+            message->request_kid,
+            message->request_kid_len);
+
+      response->request_kid_len =
+          message->request_kid_len;
+
+      memcpy(response->request_piv,
+            message->request_piv,
+            message->request_piv_len);
+
+      response->request_piv_len =
+          message->request_piv_len;
+    }
+#endif /* WITH_GROUPCOM */
+
+  }
 #endif /* WITH_OSCORE */
 
         /* get offset for blockwise transfers */

@@ -138,6 +138,15 @@ typedef struct {
   size_t object_security_len;
   uint8_t *object_security;
   oscore_ctx_t *security_context;
+
+#ifdef WITH_GROUPCOM
+  uint8_t request_kid[7];
+  uint8_t request_kid_len;
+
+  uint8_t request_piv[5];
+  uint8_t request_piv_len;
+#endif /* WITH_GROUPCOM */
+
 #endif /* WITH_OSCORE */
 } coap_message_t;
 
