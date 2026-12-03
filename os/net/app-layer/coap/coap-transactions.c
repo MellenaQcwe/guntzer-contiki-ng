@@ -71,7 +71,34 @@ coap_retransmit_transaction(coap_timer_t *nt)
   coap_send_transaction(t);
 }
 /*---------------------------------------------------------------------------*/
+#ifdef WITH_GROUPCOM
+static void
+group_oscore_collection_timeout(coap_timer_t *timer)
+{
+  coap_transaction_t *t;
+  coap_resource_response_handler_t callback;
+  void *callback_data;
 
+  t = coap_timer_get_user_data(timer);
+
+  if(t == NULL || !t->group_multicast) {
+    return;
+  }
+
+  LOG_INFO(
+      "GROUP_OSCORE_COLLECTION_TIMEOUT,mid=%u\n",
+      (unsigned)t->mid);
+
+  callback = t->callback;
+  callback_data = t->callback_data;
+
+  coap_clear_transaction(t);
+
+  if(callback != NULL) {
+    callback(callback_data, NULL);
+  }
+}
+#endif /* WITH_GROUPCOM */
 /*---------------------------------------------------------------------------*/
 /*- Internal API ------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/
@@ -83,6 +110,11 @@ coap_new_transaction(uint16_t mid, const coap_endpoint_t *endpoint)
   if(t) {
     t->mid = mid;
     t->retrans_counter = 0;
+
+    #ifdef WITH_GROUPCOM
+    t->group_multicast = 0;
+    t->group_token_len = 0;
+    #endif /* WITH_GROUPCOM */
 
     /* save client address */
     coap_endpoint_copy(&t->endpoint, endpoint);
@@ -137,10 +169,50 @@ coap_send_transaction(coap_transaction_t *t)
       }
     }
   } else {
+
+#ifdef WITH_GROUPCOM
+    if(t->group_multicast) {
+
+      if(COAP_TYPE_NON !=
+         ((COAP_HEADER_TYPE_MASK & t->message[0]) >>
+          COAP_HEADER_TYPE_POSITION)) {
+
+        LOG_ERR("GROUP_OSCORE_INVALID_MULTICAST_TYPE\n");
+        return;
+    }
+
+    coap_timer_set_callback(
+        &t->retrans_timer,
+        group_oscore_collection_timeout);
+
+    coap_timer_set_user_data(
+        &t->retrans_timer, t);
+
+    coap_sendto(
+        &t->endpoint,
+        t->message,
+        t->message_len);
+
+    coap_timer_set(
+        &t->retrans_timer,
+        GROUP_OSCORE_COLLECTION_TIMEOUT_MS);
+
+    LOG_INFO(
+        "GROUP_OSCORE_MULTICAST_TRANSACTION_RETAINED,"
+        "mid=%u,timeout_ms=%lu\n",
+        (unsigned)t->mid,
+        (unsigned long)
+            GROUP_OSCORE_COLLECTION_TIMEOUT_MS);
+
+    return;
+  }
+#endif /* WITH_GROUPCOM */
+
     coap_sendto(&t->endpoint, t->message, t->message_len);
     coap_clear_transaction(t);
   }
 }
+
 /*---------------------------------------------------------------------------*/
 void
 coap_clear_transaction(coap_transaction_t *t)

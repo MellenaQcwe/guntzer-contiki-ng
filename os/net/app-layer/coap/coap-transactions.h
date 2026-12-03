@@ -55,6 +55,12 @@
 #define COAP_RESPONSE_TIMEOUT_TICKS         (1000 * COAP_RESPONSE_TIMEOUT)
 #define COAP_RESPONSE_TIMEOUT_BACKOFF_MASK  (uint32_t)(((1000 * COAP_RESPONSE_TIMEOUT * ((float)COAP_RESPONSE_RANDOM_FACTOR - 1.0)) + 0.5) + 1)
 
+#ifdef WITH_GROUPCOM
+#ifndef GROUP_OSCORE_COLLECTION_TIMEOUT_MS
+#define GROUP_OSCORE_COLLECTION_TIMEOUT_MS 8000UL
+#endif
+#endif /* WITH_GROUPCOM */
+
 /* container for transactions with message buffer and retransmission info */
 typedef struct coap_transaction {
   struct coap_transaction *next;        /* for LIST */
@@ -65,6 +71,12 @@ typedef struct coap_transaction {
   uint8_t retrans_counter;
 
   coap_endpoint_t endpoint;
+
+#ifdef WITH_GROUPCOM
+  uint8_t group_multicast;
+  uint8_t group_token[COAP_TOKEN_LEN];
+  uint8_t group_token_len;
+#endif /* WITH_GROUPCOM */
 
   coap_resource_response_handler_t callback;
   void *callback_data;
