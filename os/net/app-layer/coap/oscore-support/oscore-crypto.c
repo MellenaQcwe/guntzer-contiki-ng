@@ -1079,25 +1079,60 @@ PROCESS_THREAD(oscore_signer, ev, data)
 	PROCESS_END();
 }
 /*---------------------------------------------------------------------------*/
+
 bool
-oscore_queue_message_to_verify(struct process *process, const uint8_t *signature, const uint8_t *message, uint16_t message_len, const uint8_t *public_key)
+oscore_queue_message_to_verify(
+    struct process *process,
+    const uint8_t *signature,
+    const uint8_t *message,
+    uint16_t message_len,
+    const uint8_t *public_key)
 {
-	oscore_messages_to_verify_entry_t *item = memb_alloc(&oscore_messages_to_verify_memb);
-	if(!item) {
-		LOG_ERR("queue_message_to_verify: out of memory\n");
-		return false;
-	}
-	item->process = process;
-	item->signature = signature;
-	item->message = message;
-	item->message_len = message_len;
-	item->public_key = public_key;
+    oscore_messages_to_verify_entry_t *item;
 
-	queue_enqueue(oscore_messages_to_verify, item);
+    /* Validate input before allocating memory. */
+    if(process == NULL ||
+       signature == NULL ||
+       message == NULL ||
+       public_key == NULL ||
+       message_len == 0 ||
+       message_len > OSCORE_VERIFY_INPUT_MAX_LEN) {
 
-	process_post_synch(&oscore_verifier, PROCESS_EVENT_CONTINUE, NULL);
+        LOG_ERR("VERIFY: invalid queue input\n");
+        return false;
+    }
 
-	return true;
+    item = memb_alloc(&oscore_messages_to_verify_memb);
+
+    if(item == NULL) {
+        LOG_ERR("VERIFY: queue out of memory\n");
+        return false;
+    }
+
+    item->next = NULL;
+    item->process = process;
+    item->message_len = message_len;
+    item->result = 0;
+
+    /* Store independent copies of verification data. */
+    memcpy(item->message, message, message_len);
+
+    memcpy(item->signature, signature,
+           OSCORE_VERIFY_SIGNATURE_LEN);
+
+    memcpy(item->public_key, public_key,
+           OSCORE_VERIFY_PUBLIC_KEY_LEN);
+
+    LOG_INFO("VERIFY: owned input queued, length=%u\n",
+             (unsigned)message_len);
+
+    queue_enqueue(oscore_messages_to_verify, item);
+
+    process_post_synch(&oscore_verifier,
+                       PROCESS_EVENT_CONTINUE,
+                       NULL);
+
+    return true;
 }
 
 /*---------------------------------------------------------------------------*/
@@ -1136,12 +1171,17 @@ PROCESS_THREAD(oscore_verifier, ev, data)
 #endif/*CONTIKI_TARGET_ZOUL*/
 #endif/*OSCORE_WITH_HW_CRYPTO*/
 			static uint8_t verify_result;
-		        verify_result = item->result;
-			if(process_post(PROCESS_BROADCAST, oscore_pe_message_verified, &verify_result) != PROCESS_ERR_OK) {
-				LOG_ERR("Failed to post pe_message_verified to %s\n", item->process->name);
-			} else {
-				oscore_queue_message_to_verify_done(item);
+			verify_result = item->result;
+
+			if(process_post(PROCESS_BROADCAST,
+							oscore_pe_message_verified,
+							&verify_result) != PROCESS_ERR_OK) {
+
+				LOG_ERR("VERIFY: completion event posting failed\n");
 			}
+
+			/* Release the queue item in both cases. */
+			oscore_queue_message_to_verify_done(item);
 		}
 #ifdef OSCORE_WITH_HW_CRYPTO
 		process_post(PROCESS_BROADCAST, oscore_pe_crypto_lock_released, NULL);

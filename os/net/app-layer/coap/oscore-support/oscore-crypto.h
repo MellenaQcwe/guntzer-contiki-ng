@@ -121,20 +121,30 @@ bool oscore_crypto_fill_random(uint8_t *buffer, size_t size_in_bytes);
 //queue items and functions are moved to coap.h
 
 //HW crypto
+#ifndef OSCORE_VERIFY_INPUT_MAX_LEN
+#define OSCORE_VERIFY_INPUT_MAX_LEN 512
+#endif
+
+#define OSCORE_VERIFY_SIGNATURE_LEN 64
+#define OSCORE_VERIFY_PUBLIC_KEY_LEN 64
+
 typedef struct oscore_messages_to_verify_entry
 {
-	struct oscore_messages_to_verify_entry * next;
-	struct process *process;
-	const uint8_t *message;
-	uint16_t message_len;
-	uint8_t result;
-    const uint8_t *public_key; 
-	const uint8_t *signature;
+    struct oscore_messages_to_verify_entry *next;
+    struct process *process;
+
+    uint8_t message[OSCORE_VERIFY_INPUT_MAX_LEN];
+    uint16_t message_len;
+
+    uint8_t result;
+
+    uint8_t public_key[OSCORE_VERIFY_PUBLIC_KEY_LEN];
+    uint8_t signature[OSCORE_VERIFY_SIGNATURE_LEN];
 
 } oscore_messages_to_verify_entry_t;
 
 bool oscore_queue_message_to_verify(struct process *process, const uint8_t *signature, const uint8_t *message, uint16_t message_len, const uint8_t *public_key);
-void oscore_ueue_message_to_verify_done(oscore_messages_to_verify_entry_t *item);
+void oscore_queue_message_to_verify_done(oscore_messages_to_verify_entry_t *item);
 
 typedef struct oscore_messages_to_sign_entry
 {
