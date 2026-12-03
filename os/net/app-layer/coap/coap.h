@@ -66,6 +66,10 @@
  */
 #define COAP_MAX_PACKET_SIZE  (COAP_MAX_HEADER_SIZE + COAP_MAX_CHUNK_SIZE)
 
+#ifndef GROUP_OSCORE_RX_QUEUE_SIZE
+#define GROUP_OSCORE_RX_QUEUE_SIZE 4
+#endif
+
 /* COAP_MAX_CHUNK_SIZE can be different from 2^x so we need to get next lower 2^x for COAP_MAX_BLOCK_SIZE */
 #ifndef COAP_MAX_BLOCK_SIZE
 #define COAP_MAX_BLOCK_SIZE           (COAP_MAX_CHUNK_SIZE < 32 ? 16 : \
@@ -145,6 +149,13 @@ typedef struct {
 
   uint8_t request_piv[5];
   uint8_t request_piv_len;
+
+  /* Selected recipient for incoming Group OSCORE responses */
+  uint8_t group_recipient_index;
+  uint8_t group_recipient_valid;
+
+  /* Original exchange sequence number */
+  uint64_t group_exchange_seq;
 #endif /* WITH_GROUPCOM */
 
 #endif /* WITH_OSCORE */

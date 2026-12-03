@@ -294,6 +294,10 @@ oscore_decode_message(coap_message_t *coap_pkt)
 #ifdef WITH_GROUPCOM
   cose_sign1_t sign[1];
   cose_sign1_init(sign);
+
+  coap_pkt->group_recipient_index = 0;
+  coap_pkt->group_recipient_valid = 0;
+  coap_pkt->group_exchange_seq = 0;
 #endif /*WITH_GROUPCOM*/
 
   printf_hex_detailed("object_security", coap_pkt->object_security, coap_pkt->object_security_len);
@@ -532,7 +536,23 @@ oscore_decode_message(coap_message_t *coap_pkt)
           LOG_ERR("GROUP OSCORE: missing response public key\n");
           return UNAUTHORIZED_4_01;
         }
-        
+
+        /* STEP 3C.5: Preserve response recipient metadata. */
+        if(recipient->recipient_index >= 32) {
+          LOG_ERR("GROUP OSCORE: invalid recipient index\n");
+          return UNAUTHORIZED_4_01;
+        }
+
+        coap_pkt->group_recipient_index =
+            recipient->recipient_index;
+
+        coap_pkt->group_recipient_valid = 1;
+
+        coap_pkt->group_exchange_seq = seq;
+
+        LOG_INFO("GROUP_OSCORE_RESPONSE_CANDIDATE,index=%u\n",
+                 (unsigned)recipient->recipient_index);
+
         /* Recover the original request binding. */
         uint8_t request_seq_buffer[sizeof(uint64_t)];
 

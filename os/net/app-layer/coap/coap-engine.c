@@ -60,6 +60,13 @@
 #include "coap-transactions.h"
 #endif /* WITH_OSCORE */
 
+#include <stdint.h>
+
+#ifdef WITH_GROUPCOM
+#include "oscore-support/oscore.h"
+#include "oscore-support/oscore-context.h"
+#endif
+
 #ifdef WITH_GROUPCOM
 /*Leisure time*/
 #include "sys/node-id.h"
@@ -246,6 +253,70 @@ coap_receive(const coap_endpoint_t *src,
   coap_set_src_endpoint(message, src);
 
   if(coap_status_code == NO_ERROR) {
+    #ifdef WITH_GROUPCOM
+    /* Track only authenticated Group OSCORE responses. */
+    if(message->security_context != NULL &&
+       message->security_context->mode == OSCORE_GROUP &&
+       (message->code >> 5) >= 2 &&
+       (message->code >> 5) <= 5) {
+
+        oscore_exchange_t *exchange;
+        uint32_t mask;
+        uint8_t index;
+
+        if(!message->group_recipient_valid) {
+            LOG_ERR("GROUP_OSCORE_RESPONSE_NO_RECIPIENT\n");
+            return 0;
+        }
+
+        index = message->group_recipient_index;
+
+        if(index >= 32) {
+            LOG_ERR("GROUP_OSCORE_RESPONSE_INVALID_INDEX\n");
+            return 0;
+        }
+
+        exchange = oscore_get_exchange(
+            message->token,
+            message->token_len);
+
+        if(exchange == NULL) {
+            LOG_WARN("GROUP_OSCORE_RESPONSE_NO_EXCHANGE\n");
+            return 0;
+        }
+
+        if(exchange->context != message->security_context ||
+           exchange->seq != message->group_exchange_seq) {
+
+            LOG_ERR("GROUP_OSCORE_RESPONSE_EXCHANGE_MISMATCH\n");
+            return 0;
+        }
+
+        mask = UINT32_C(1) << index;
+
+        /* Reject an already-counted authenticated recipient. */
+        if((exchange->received_responses & mask) != 0) {
+
+            LOG_WARN(
+                "GROUP_OSCORE_RESPONSE_DUPLICATE,index=%u\n",
+                (unsigned)index);
+
+            return 0;
+        }
+
+        /* Record the newly authenticated recipient. */
+        exchange->received_responses |= mask;
+        exchange->response_count++;
+
+        LOG_INFO(
+            "GROUP_OSCORE_RESPONSE_ACCEPTED,"
+            "index=%u,count=%u,bitmap=0x%08lx\n",
+            (unsigned)index,
+            (unsigned)exchange->response_count,
+            (unsigned long)exchange->received_responses);
+    }
+    #endif /* WITH_GROUPCOM */
+
     /*TODO duplicates suppression, if required by application */
     LOG_DBG("  Parsed: v %u, t %u, tkl %u, c %u, mid %u\n", message->version,
             message->type, message->token_len, message->code, message->mid);
