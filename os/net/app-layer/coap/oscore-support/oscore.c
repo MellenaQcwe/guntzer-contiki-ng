@@ -1065,7 +1065,16 @@ oscore_prepare_message(coap_message_t *coap_pkt, uint8_t *buffer)
                 nanocbor_encoded_len(&sig_enc));
   LOG_DBG_("\n");
   /* Queue message to sign */
-  cose_sign1_sign(sign); //don't care about the result, it will be in progress
+  if(cose_sign1_sign(sign) != 1) {
+    LOG_ERR("GROUP_OSCORE_SIGN_SUBMISSION_FAILED\n");
+
+    if(coap_is_request(coap_pkt)) {
+        oscore_remove_exchange(coap_pkt->token,
+                               coap_pkt->token_len);
+    }
+
+    return PACKET_SERIALIZATION_ERROR;
+  }
   
   coap_set_payload(coap_pkt, content_buffer, total_len);
   LOG_DBG("SENDER: ciphertext=%d, signature=%u, payload=%u\n",

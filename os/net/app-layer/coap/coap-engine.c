@@ -447,9 +447,9 @@ coap_receive(const coap_endpoint_t *src,
 		if(prepare_out == PACKET_SERIALIZATION_ERROR) {
 			coap_status_code = PACKET_SERIALIZATION_ERROR;
 		} else if(prepare_out == NO_ERROR) {
-			LOG_DBG("Message prepared, signing in progress. Returning for now...\n");
-			return 0;
-		}
+        LOG_INFO("GROUP_OSCORE_RX_WAIT_SIGN\n");
+        return COAP_RX_WAIT_SIGN;
+    }
 #else
             if((transaction->message_len = 
 		   coap_serialize_message(response, transaction->message)) == 0) {

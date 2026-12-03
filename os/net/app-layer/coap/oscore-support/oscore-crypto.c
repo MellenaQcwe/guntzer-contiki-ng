@@ -1170,18 +1170,17 @@ PROCESS_THREAD(oscore_verifier, ev, data)
 			item->result = state.ecc_verify_state.result;
 #endif/*CONTIKI_TARGET_ZOUL*/
 #endif/*OSCORE_WITH_HW_CRYPTO*/
-			static uint8_t verify_result;
-			verify_result = item->result;
-
-			if(process_post(PROCESS_BROADCAST,
-							oscore_pe_message_verified,
-							&verify_result) != PROCESS_ERR_OK) {
+			if(process_post(item->process,
+				oscore_pe_message_verified,
+				item) != PROCESS_ERR_OK) {
 
 				LOG_ERR("VERIFY: completion event posting failed\n");
-			}
 
-			/* Release the queue item in both cases. */
-			oscore_queue_message_to_verify_done(item);
+				oscore_queue_message_to_verify_done(item);
+
+			} else {
+				LOG_INFO("VERIFY: targeted completion event posted\n");
+			}
 		}
 #ifdef OSCORE_WITH_HW_CRYPTO
 		process_post(PROCESS_BROADCAST, oscore_pe_crypto_lock_released, NULL);

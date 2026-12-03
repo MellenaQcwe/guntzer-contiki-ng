@@ -47,6 +47,7 @@
  */
 
 #include "contiki.h"
+#include <string.h>
 #include "net/ipv6/uip-udp-packet.h"
 #include "net/ipv6/uiplib.h"
 #include "net/ipv6/uip.h" /*ipaddr comparison*/
@@ -59,6 +60,11 @@
 #include "coap-constants.h"
 #include "coap-keystore.h"
 #include "coap-keystore-simple.h"
+
+#ifdef WITH_GROUPCOM
+#include "oscore-support/oscore.h"
+#include "oscore-support/oscore-crypto.h"
+#endif
 
 /* Log configuration */
 #include "coap-log.h"
@@ -89,13 +95,40 @@ static struct uip_udp_conn *dtls_conn = NULL;
 PROCESS(coap_engine, "CoAP Engine");
 
 static struct uip_udp_conn *udp_conn = NULL;
+
 #ifdef WITH_GROUPCOM
-static coap_message_t request[1]; /*TODO enable multiple message processing*/
+#ifndef GROUP_OSCORE_RX_QUEUE_SIZE
+#define GROUP_OSCORE_RX_QUEUE_SIZE 4
+#endif
+
+typedef struct {
+    coap_endpoint_t source;
+    uint16_t length;
+    uint8_t is_mcast;
+    uint8_t data[COAP_MAX_PACKET_SIZE];
+} group_oscore_rx_packet_t;
+
+typedef enum {
+    RX_IDLE,
+    RX_PARSING,
+    RX_WAIT_VERIFY,
+    RX_DISPATCH,
+    RX_WAIT_SIGN
+} group_oscore_rx_state_t;
+
+static group_oscore_rx_packet_t
+    rx_queue[GROUP_OSCORE_RX_QUEUE_SIZE];
+
+static uint8_t rx_head = 0;
+static uint8_t rx_tail = 0;
+static uint8_t rx_count = 0;
+
+static group_oscore_rx_state_t rx_state = RX_IDLE;
+
+static coap_message_t request[1];
 static coap_message_t response[1];
-static coap_status_t parse_status; /*TODO enable multiple message processing*/
-static uint8_t *verify_result;
-static uint8_t is_mcast = 0;
-/*TODO change checking srcaddr into checking the dst group addr.*/
+static coap_status_t parse_status;
+
 #define is_addr_mcast_group(a)		\
   ((((a)->u8[0]) == 0xfd) &&            \
    (((a)->u8[1]) == 0x00) &&            \
@@ -373,6 +406,128 @@ process_secure_data(void)
 }
 #endif /* WITH_DTLS */
 /*---------------------------------------------------------------------------*/
+#ifdef WITH_GROUPCOM
+
+/* Release the active packet and schedule the next one. */
+static void
+group_oscore_rx_release(void)
+{
+    if(rx_count == 0) {
+        LOG_ERR("GROUP_OSCORE_RX_RELEASE_EMPTY\n");
+        rx_state = RX_IDLE;
+        return;
+    }
+
+    memset(&rx_queue[rx_head], 0,
+           sizeof(rx_queue[rx_head]));
+
+    rx_head =
+        (rx_head + 1) % GROUP_OSCORE_RX_QUEUE_SIZE;
+
+    rx_count--;
+    rx_state = RX_IDLE;
+
+    LOG_INFO("GROUP_OSCORE_RX_RELEASED,depth=%u\n",
+             (unsigned)rx_count);
+
+    if(rx_count > 0) {
+        process_poll(&coap_engine);
+    }
+}
+
+/* Start processing the oldest queued packet. */
+static void
+group_oscore_rx_start_next(void)
+{
+    group_oscore_rx_packet_t *packet;
+
+    if(rx_state != RX_IDLE || rx_count == 0) {
+        return;
+    }
+
+    packet = &rx_queue[rx_head];
+
+    rx_state = RX_PARSING;
+
+    memset(request, 0, sizeof(request));
+    memset(response, 0, sizeof(response));
+
+    LOG_INFO("GROUP_OSCORE_RX_PROCESSING,length=%u,depth=%u\n",
+             (unsigned)packet->length,
+             (unsigned)rx_count);
+
+    parse_status = coap_receive(packet->data,
+                                packet->length,
+                                request);
+
+    if(parse_status != NO_ERROR) {
+        LOG_WARN("GROUP_OSCORE_RX_PARSE_FAILED,status=%u\n",
+                 (unsigned)parse_status);
+
+        group_oscore_rx_release();
+        return;
+    }
+
+    /* This experimental transport accepts only
+       protected Group OSCORE messages. */
+    if(request->security_context == NULL ||
+       request->security_context->mode != OSCORE_GROUP) {
+
+        LOG_WARN("GROUP_OSCORE_RX_UNPROTECTED_DROP\n");
+
+        group_oscore_rx_release();
+        return;
+    }
+
+    rx_state = RX_WAIT_VERIFY;
+
+    LOG_INFO("GROUP_OSCORE_RX_WAIT_VERIFY\n");
+}
+
+/* Copy the incoming UDP datagram into owned memory. */
+static void
+group_oscore_rx_enqueue(void)
+{
+    group_oscore_rx_packet_t *packet;
+    uint16_t length = uip_datalen();
+
+    if(length == 0 || length > COAP_MAX_PACKET_SIZE) {
+        LOG_WARN("GROUP_OSCORE_RX_INVALID_LENGTH,length=%u\n",
+                 (unsigned)length);
+        return;
+    }
+
+    if(rx_count >= GROUP_OSCORE_RX_QUEUE_SIZE) {
+        LOG_WARN("GROUP_OSCORE_RX_QUEUE_FULL,depth=%u\n",
+                 (unsigned)rx_count);
+        return;
+    }
+
+    packet = &rx_queue[rx_tail];
+
+    get_src_endpoint(&packet->source, 0);
+
+    packet->length = length;
+
+    packet->is_mcast =
+        is_addr_mcast_group(&UIP_IP_BUF->srcipaddr);
+
+    memcpy(packet->data, uip_appdata, length);
+
+    rx_tail =
+        (rx_tail + 1) % GROUP_OSCORE_RX_QUEUE_SIZE;
+
+    rx_count++;
+
+    LOG_INFO("GROUP_OSCORE_RX_ENQUEUED,length=%u,depth=%u\n",
+             (unsigned)length,
+             (unsigned)rx_count);
+
+    process_poll(&coap_engine);
+}
+
+#endif /* WITH_GROUPCOM */
+/*---------------------------------------------------------------------------*/
 static void
 process_data(void)
 {
@@ -381,9 +536,7 @@ process_data(void)
   LOG_INFO_("]:%u\n", uip_ntohs(UIP_UDP_BUF->srcport));
   LOG_INFO("  Length: %u\n", uip_datalen());
 #ifdef WITH_GROUPCOM
-  is_mcast = is_addr_mcast_group(&UIP_IP_BUF->srcipaddr);
-  LOG_INFO("is_mcast: %d\n", is_mcast);
-  parse_status = coap_receive(uip_appdata, uip_datalen(), request);
+    group_oscore_rx_enqueue();
 #else
   coap_endpoint_t src;
   coap_receive(get_src_endpoint(&src, 0), uip_appdata, uip_datalen(), 0);
@@ -394,16 +547,76 @@ process_data(void)
 static void
 process_data_cont(uint8_t verify_res)
 {
-	LOG_INFO("signature verification yielded. Calling the receive continuation\n");
-  coap_endpoint_t src;
-	coap_receive_cont(get_src_endpoint(&src, 0), uip_appdata, uip_datalen(), is_mcast, verify_res, parse_status, request, response);
+    group_oscore_rx_packet_t *packet;
+    int result;
+
+    if(rx_state != RX_WAIT_VERIFY || rx_count == 0) {
+        LOG_ERR("GROUP_OSCORE_RX_UNEXPECTED_VERIFY_EVENT\n");
+        return;
+    }
+
+    packet = &rx_queue[rx_head];
+
+    rx_state = RX_DISPATCH;
+
+    LOG_INFO("GROUP_OSCORE_RX_DISPATCH,verify=%u\n",
+             (unsigned)verify_res);
+
+    result = coap_receive_cont(
+        &packet->source,
+        packet->data,
+        packet->length,
+        packet->is_mcast,
+        verify_res,
+        parse_status,
+        request,
+        response);
+
+    if(result == COAP_RX_WAIT_SIGN) {
+        rx_state = RX_WAIT_SIGN;
+
+        LOG_INFO("GROUP_OSCORE_RX_SIGN_PENDING\n");
+    } else {
+        group_oscore_rx_release();
+    }
 }
 /*---------------------------------------------------------------------------*/
-static void 
-schedule_send_response(void)
+static void
+schedule_send_response(uint8_t sign_result)
 {
-	LOG_INFO("signing completed. Continue the CoAP sending process.\n");
-	coap_send_postcrypto(request, response);
+    coap_transaction_t *transaction;
+
+    if(rx_state != RX_WAIT_SIGN || rx_count == 0) {
+        LOG_ERR("GROUP_OSCORE_RX_UNEXPECTED_SIGN_EVENT\n");
+        return;
+    }
+
+#ifndef OSCORE_WITH_HW_CRYPTO
+    if(sign_result != 1) {
+#elif defined(CONTIKI_TARGET_ZOUL)
+    if(sign_result != 0) {
+#else
+    if(1) {
+#endif
+
+        LOG_ERR("GROUP_OSCORE_RESPONSE_SIGN_FAILED\n");
+
+        transaction =
+            coap_get_transaction_by_mid(request->mid);
+
+        if(transaction != NULL) {
+            coap_clear_transaction(transaction);
+        }
+
+        group_oscore_rx_release();
+        return;
+    }
+
+    LOG_INFO("GROUP_OSCORE_RX_SIGN_COMPLETE\n");
+
+    coap_send_postcrypto(request, response);
+
+    group_oscore_rx_release();
 }
 /*---------------------------------------------------------------------------*/
 #endif
@@ -484,14 +697,41 @@ PROCESS_THREAD(coap_engine, ev, data)
       }
     }
 #ifdef WITH_GROUPCOM
-    else if(ev == oscore_pe_message_verified) {
-	    verify_result = (uint8_t *) data;
-	    LOG_INFO("Received message verified event! Verify result: %d\n", *verify_result);
-	    process_data_cont(*verify_result);
-	    verify_result = NULL;
+
+    else if(ev == PROCESS_EVENT_POLL) {
+
+        group_oscore_rx_start_next();
+
+    } else if(ev == oscore_pe_message_verified) {
+
+        oscore_messages_to_verify_entry_t *item =
+            (oscore_messages_to_verify_entry_t *)data;
+
+        if(item != NULL) {
+            uint8_t result = item->result;
+
+            LOG_INFO("Received message verified event! Verify result: %u\n",
+                     (unsigned)result);
+
+            oscore_queue_message_to_verify_done(item);
+
+            process_data_cont(result);
+        }
+
     } else if(ev == oscore_pe_message_signed) {
-	    LOG_INFO("COAP ENGINE: received signing completion event\n");
-	    schedule_send_response();
+
+        oscore_messages_to_sign_entry_t *item =
+            (oscore_messages_to_sign_entry_t *)data;
+
+        if(item != NULL) {
+            uint8_t result = item->result;
+
+            LOG_INFO("COAP ENGINE: received signing completion event\n");
+
+            oscore_queue_message_to_sign_done(item);
+
+            schedule_send_response(result);
+        }
     }
 #endif /* WITH_GROUPCOM */
   } /* while (1) */
