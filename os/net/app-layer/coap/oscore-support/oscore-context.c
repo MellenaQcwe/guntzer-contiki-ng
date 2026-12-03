@@ -435,7 +435,22 @@ void
 oscore_remove_exchange(const uint8_t *token, uint8_t token_len)
 {
   oscore_exchange_t *ptr = oscore_get_exchange(token, token_len);
-  if (ptr) {
+
+  if(ptr != NULL) {
+
+#ifdef WITH_GROUPCOM
+    if(ptr->context != NULL &&
+       ptr->context->mode == OSCORE_GROUP) {
+
+      LOG_INFO(
+          "GROUP_OSCORE_EXCHANGE_REMOVED,"
+          "seq=%" PRIu64 ",responses=%u,bitmap=0x%08lx\n",
+          ptr->seq,
+          (unsigned)ptr->response_count,
+          (unsigned long)ptr->received_responses);
+    }
+#endif /* WITH_GROUPCOM */
+
     list_remove(exchange_list, ptr);
     memb_free(&exchange_memb, ptr);
   }

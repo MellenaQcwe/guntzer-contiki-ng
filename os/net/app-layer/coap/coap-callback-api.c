@@ -49,6 +49,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
+#ifdef WITH_GROUPCOM
+#include "oscore-support/oscore.h"
+#include "oscore-support/oscore-context.h"
+#endif
 
 #if defined(WITH_OSCORE) && defined(OSCORE_EP_CTX_ASSOCIATION)
 /* For OSCORE */
@@ -62,6 +66,38 @@
 #define LOG_LEVEL  LOG_LEVEL_COAP
 
 static void coap_request_callback(void *callback_data, coap_message_t *response);
+
+
+/*---------------------------------------------------------------------------*/
+#ifdef WITH_GROUPCOM
+static void
+group_oscore_close_exchange(coap_request_state_t *state)
+{
+  oscore_exchange_t *exchange;
+
+  if(state == NULL || state->request == NULL) {
+    return;
+  }
+
+  exchange = oscore_get_exchange(
+      state->request->token,
+      state->request->token_len);
+
+  if(exchange == NULL) {
+    return;
+  }
+
+  if(exchange->context == NULL ||
+     exchange->context->mode != OSCORE_GROUP ||
+     exchange->context != state->request->security_context) {
+    return;
+  }
+
+  oscore_remove_exchange(
+      state->request->token,
+      state->request->token_len);
+}
+#endif /* WITH_GROUPCOM */
 
 /*---------------------------------------------------------------------------*/
 
@@ -123,10 +159,43 @@ coap_request_callback(void *callback_data, coap_message_t *response)
 
   if(!state->response) {
     LOG_WARN("Server not responding giving up...\n");
+
+  #ifdef WITH_GROUPCOM
+    group_oscore_close_exchange(state);
+  #endif
+
+    state->transaction = NULL;
     state->status = COAP_REQUEST_STATUS_TIMEOUT;
     callback_state->callback(callback_state);
     return;
   }
+
+  #ifdef WITH_GROUPCOM
+  /*
+   * Current experiment: one authenticated response
+   * per unicast Group OSCORE request.
+   */
+  if(state->response->security_context != NULL &&
+     state->response->security_context->mode == OSCORE_GROUP &&
+     state->request != NULL &&
+     state->response->security_context ==
+         state->request->security_context &&
+     state->response->group_recipient_valid) {
+
+    group_oscore_close_exchange(state);
+
+    state->transaction = NULL;
+
+    state->status = COAP_REQUEST_STATUS_RESPONSE;
+    callback_state->callback(callback_state);
+
+    state->status = COAP_REQUEST_STATUS_FINISHED;
+    state->response = NULL;
+    callback_state->callback(callback_state);
+
+    return;
+  }
+#endif /* WITH_GROUPCOM */
 
   /* Got a response */
   coap_get_header_block2(state->response, &state->res_block, &state->more, NULL, NULL);
