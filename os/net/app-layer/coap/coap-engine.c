@@ -292,6 +292,29 @@ coap_receive(const coap_endpoint_t *src,
             return 0;
         }
 
+        coap_transaction_t *group_transaction;
+
+        group_transaction =
+            coap_get_group_transaction_by_token(
+                message->token,
+                message->token_len);
+
+        if(group_transaction != NULL) {
+
+            if(message->type != COAP_TYPE_NON) {
+                LOG_WARN(
+                    "GROUP_OSCORE_INVALID_MULTICAST_RESPONSE_TYPE\n");
+                return 0;
+            }
+
+            LOG_INFO(
+                "GROUP_OSCORE_RESPONSE_TOKEN_MATCH,"
+                "request_mid=%u,response_mid=%u,index=%u\n",
+                (unsigned)group_transaction->mid,
+                (unsigned)message->mid,
+                (unsigned)index);
+        }
+
         mask = UINT32_C(1) << index;
 
         /* Reject an already-counted authenticated recipient. */
@@ -548,19 +571,90 @@ coap_receive(const coap_endpoint_t *src,
         coap_remove_observer_by_mid(src, message->mid);
       }
 
-      if((transaction = coap_get_transaction_by_mid(message->mid))) {
-        /* free transaction memory before callback, as it may create a new transaction */
-        coap_resource_response_handler_t callback = transaction->callback;
-        void *callback_data = transaction->callback_data;
+      #ifdef WITH_GROUPCOM
+
+      transaction = NULL;
+
+      /*
+       * Authenticated Group OSCORE multicast responses
+       * are associated with the request by token.
+       */
+      if(message->security_context != NULL &&
+         message->security_context->mode == OSCORE_GROUP &&
+         message->group_recipient_valid &&
+         message->type == COAP_TYPE_NON &&
+         (message->code >> 5) >= 2 &&
+         (message->code >> 5) <= 5) {
+
+        transaction =
+            coap_get_group_transaction_by_token(
+                message->token,
+                message->token_len);
+      }
+
+      if(transaction != NULL) {
+
+        coap_resource_response_handler_t callback =
+            transaction->callback;
+
+        void *callback_data =
+            transaction->callback_data;
+
+        LOG_INFO(
+            "GROUP_OSCORE_MULTICAST_RESPONSE_DISPATCH,"
+            "request_mid=%u,response_mid=%u,index=%u\n",
+            (unsigned)transaction->mid,
+            (unsigned)message->mid,
+            (unsigned)message->group_recipient_index);
+
+        /*
+         * Keep the transaction alive for additional
+         * authenticated group responses.
+         */
+        transaction = NULL;
+
+        if(callback != NULL) {
+          callback(callback_data, message);
+        }
+
+        return 0;
+      }
+
+#endif /* WITH_GROUPCOM */
+
+      /*
+       * Existing unicast transaction handling.
+       */
+      if((transaction =
+          coap_get_transaction_by_mid(message->mid))) {
+
+#ifdef WITH_GROUPCOM
+        /*
+         * A matching MID alone must never close
+         * a multicast collection transaction.
+         */
+        if(transaction->group_multicast) {
+
+          LOG_WARN(
+              "GROUP_OSCORE_MULTICAST_MID_MATCH_IGNORED\n");
+
+          return 0;
+        }
+#endif /* WITH_GROUPCOM */
+
+        coap_resource_response_handler_t callback =
+            transaction->callback;
+
+        void *callback_data =
+            transaction->callback_data;
 
         coap_clear_transaction(transaction);
 
-        /* check if someone registered for the response */
-        if(callback) {
+        if(callback != NULL) {
           callback(callback_data, message);
         }
       }
-      /* if(ACKed transaction) */
+
       transaction = NULL;
 
 #if COAP_OBSERVE_CLIENT
@@ -599,6 +693,15 @@ coap_receive(const coap_endpoint_t *src,
   } else if(coap_status_code == OSCORE_DECRYPTION_ERROR) {
     LOG_WARN("OSCORE response decryption failed!\n");
     if ((transaction = coap_get_transaction_by_mid(message->mid))) {
+      #ifdef WITH_GROUPCOM
+      if(transaction->group_multicast) {
+
+        LOG_WARN(
+            "GROUP_OSCORE_MULTICAST_DECRYPT_FAILURE_IGNORED\n");
+
+        return 0;
+      }
+      #endif /* WITH_GROUPCOM */
       /* free transaction memory before callback, as it may create a new transaction */
       coap_resource_response_handler_t callback = transaction->callback;
       void *callback_data = transaction->callback_data;

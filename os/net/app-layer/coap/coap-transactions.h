@@ -91,5 +91,12 @@ void coap_send_transaction(coap_transaction_t *t);
 void coap_clear_transaction(coap_transaction_t *t);
 coap_transaction_t *coap_get_transaction_by_mid(uint16_t mid);
 
+#ifdef WITH_GROUPCOM
+coap_transaction_t *
+coap_get_group_transaction_by_token(
+    const uint8_t *token,
+    uint8_t token_len);
+#endif /* WITH_GROUPCOM */
+
 #endif /* COAP_TRANSACTIONS_H_ */
 /** @} */

@@ -47,6 +47,7 @@
 #include "lib/memb.h"
 #include "lib/list.h"
 #include <stdlib.h>
+#include <string.h>
 
 /* Log configuration */
 #include "coap-log.h"
@@ -239,5 +240,47 @@ coap_get_transaction_by_mid(uint16_t mid)
   }
   return NULL;
 }
+/*---------------------------------------------------------------------------*/
+#ifdef WITH_GROUPCOM
+coap_transaction_t *
+coap_get_group_transaction_by_token(
+    const uint8_t *token,
+    uint8_t token_len)
+{
+  coap_transaction_t *t;
+
+  if(token == NULL ||
+     token_len == 0 ||
+     token_len > COAP_TOKEN_LEN) {
+    return NULL;
+  }
+
+  for(t = (coap_transaction_t *)list_head(transactions_list);
+      t;
+      t = t->next) {
+
+    if(!t->group_multicast) {
+      continue;
+    }
+
+    if(t->group_token_len != token_len) {
+      continue;
+    }
+
+    if(memcmp(t->group_token, token, token_len) == 0) {
+
+      LOG_INFO(
+          "GROUP_OSCORE_TRANSACTION_TOKEN_MATCH,"
+          "mid=%u,token_len=%u\n",
+          (unsigned)t->mid,
+          (unsigned)token_len);
+
+      return t;
+    }
+  }
+
+  return NULL;
+}
+#endif /* WITH_GROUPCOM */
 /*---------------------------------------------------------------------------*/
 /** @} */
