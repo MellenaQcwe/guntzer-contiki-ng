@@ -79,6 +79,7 @@ typedef struct oscore_recipient_ctx {
 #ifdef WITH_GROUPCOM
   const uint8_t *public_key;
   COSE_Elliptic_Curves_t curve;
+  uint8_t recipient_index;
   struct oscore_recipient_ctx *next_recipient; /* This field allows recipient chaining */
 #endif /* WITH_GROUPCOM */
 

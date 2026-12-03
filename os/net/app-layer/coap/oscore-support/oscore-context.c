@@ -188,6 +188,7 @@ oscore_derive_ctx(oscore_ctx_t *common_ctx,
   common_ctx->master_salt_len = master_salt_len;
   common_ctx->id_context = id_context;
   common_ctx->id_context_len = id_context_len;
+  common_ctx->recipient_context.recipient_index = 0;
   common_ctx->recipient_context.next_recipient = NULL;
   common_ctx->recipient_chain = &common_ctx->recipient_context;
 #endif
@@ -249,43 +250,90 @@ oscore_find_recipient(const oscore_ctx_t *ctx,
   return NULL;
 }
 
+
 oscore_recipient_ctx_t *
-oscore_add_recipient(oscore_ctx_t *ctx, uint8_t *rid, uint8_t rid_len)
+oscore_add_recipient(oscore_ctx_t *ctx,
+                     uint8_t *rid, uint8_t rid_len)
 {
   uint8_t info[INFO_BUFFER_LENGTH];
   uint8_t info_len;
+  uint8_t next_index = 0;
   oscore_recipient_ctx_t *r;
+  oscore_recipient_ctx_t *existing;
 
   if(ctx == NULL || ctx->mode != OSCORE_GROUP ||
      rid == NULL || rid_len == 0 ||
      rid_len > OSCORE_SENDER_ID_MAX_SUPPORTED_LEN ||
      ctx->id_context_len > OSCORE_MAX_ID_CONTEXT_LEN ||
      bytes_equal(ctx->sender_context.sender_id,
-                 ctx->sender_context.sender_id_len, rid, rid_len) ||
+                 ctx->sender_context.sender_id_len,
+                 rid, rid_len) ||
      oscore_find_recipient(ctx, rid, rid_len) != NULL) {
+    return NULL;
+  }
+
+  /* Allocate a stable recipient index. */
+  for(existing = ctx->recipient_chain;
+      existing != NULL;
+      existing = existing->next_recipient) {
+
+    if(existing->recipient_index >= 32) {
+      LOG_ERR("GROUP OSCORE: invalid recipient index\n");
+      return NULL;
+    }
+
+    if(existing->recipient_index >= next_index) {
+      next_index = existing->recipient_index + 1;
+    }
+  }
+
+  /* The response bitmap supports 32 recipients. */
+  if(next_index >= 32) {
+    LOG_ERR("GROUP OSCORE: recipient index limit reached\n");
     return NULL;
   }
 
   info_len = compose_info(info, sizeof(info), ctx->alg,
                           rid, rid_len, ctx->id_context,
-                          ctx->id_context_len, "Key", CONTEXT_KEY_LEN);
+                          ctx->id_context_len,
+                          "Key", CONTEXT_KEY_LEN);
+
   if(info_len == 0 || info_len > sizeof(info)) {
     return NULL;
   }
+
   r = memb_alloc(&recipient_memb);
+
   if(r == NULL) {
     return NULL;
   }
+
   memset(r, 0, sizeof(*r));
+
   r->recipient_id = rid;
   r->recipient_id_len = rid_len;
   r->curve = ctx->sender_context.curve;
-  hkdf(ctx->master_salt, ctx->master_salt_len,
-       ctx->master_secret, ctx->master_secret_len,
-       info, info_len, r->recipient_key, CONTEXT_KEY_LEN);
+  r->recipient_index = next_index;
+
+  hkdf(ctx->master_salt,
+       ctx->master_salt_len,
+       ctx->master_secret,
+       ctx->master_secret_len,
+       info,
+       info_len,
+       r->recipient_key,
+       CONTEXT_KEY_LEN);
+
   oscore_sliding_window_init(&r->sliding_window);
-  r->next_recipient = ctx->recipient_context.next_recipient;
+
+  r->next_recipient =
+      ctx->recipient_context.next_recipient;
+
   ctx->recipient_context.next_recipient = r;
+
+  LOG_INFO("GROUP OSCORE: recipient registered, index=%u\n",
+           (unsigned)r->recipient_index);
+
   return r;
 }
 
