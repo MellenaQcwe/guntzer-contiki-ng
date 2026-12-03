@@ -66,8 +66,14 @@ typedef struct coap_request_state {
   uint8_t block_error;
   void *user_data;
   coap_request_status_t status;
-} coap_request_state_t;
 
+#ifdef WITH_GROUPCOM
+  uint8_t group_multicast;
+  uint8_t group_response_count;
+  uint8_t group_expected_responses;
+#endif /* WITH_GROUPCOM */
+
+} coap_request_state_t;
 
 #endif /* COAP_REQUEST_STATE_H_ */
 /** @} */

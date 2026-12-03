@@ -111,6 +111,29 @@ progress_request(coap_callback_request_state_t *callback_state) {
     state->transaction->callback = coap_request_callback;
     state->transaction->callback_data = state;
 
+    #ifdef WITH_GROUPCOM
+
+    if(state->group_multicast) {
+
+      state->transaction->group_multicast = 1;
+
+      state->transaction->group_token_len =
+          request->token_len;
+
+      memcpy(
+          state->transaction->group_token,
+          request->token,
+          request->token_len);
+
+      LOG_INFO(
+          "GROUP_OSCORE_MULTICAST_TRANSACTION_READY,"
+          "mid=%u,token_len=%u\n",
+          (unsigned)state->transaction->mid,
+          (unsigned)request->token_len);
+    }
+
+    #endif /* WITH_GROUPCOM */
+
     if(state->block_num > 0) {
       coap_set_header_block2(request, state->block_num, 0,
                              COAP_MAX_CHUNK_SIZE);
@@ -156,6 +179,122 @@ coap_request_callback(void *callback_data, coap_message_t *response)
   state->response = response;
 
   LOG_DBG("request callback\n");
+
+  #ifdef WITH_GROUPCOM
+
+  if(state->group_multicast) {
+
+    oscore_exchange_t *exchange;
+
+    exchange = oscore_get_exchange(
+        state->request->token,
+        state->request->token_len);
+
+    /*
+     * A NULL response indicates that the
+     * collection timer has expired.
+     *
+     * The transaction has already been freed
+     * by group_oscore_collection_timeout().
+     */
+    if(response == NULL) {
+
+      state->transaction = NULL;
+
+      if(exchange != NULL &&
+         exchange->context ==
+             state->request->security_context) {
+
+        state->group_response_count =
+            exchange->response_count;
+      }
+
+      LOG_INFO(
+          "GROUP_OSCORE_COLLECTION_FINISHED,"
+          "responses=%u\n",
+          (unsigned)state->group_response_count);
+
+      group_oscore_close_exchange(state);
+
+      state->group_multicast = 0;
+      state->response = NULL;
+
+      if(state->group_response_count == 0) {
+
+        state->status =
+            COAP_REQUEST_STATUS_TIMEOUT;
+
+      } else {
+
+        state->status =
+            COAP_REQUEST_STATUS_FINISHED;
+      }
+
+      callback_state->callback(callback_state);
+
+      return;
+    }
+
+    /*
+     * Accept only responses belonging to the
+     * original authenticated group exchange.
+     */
+    if(exchange == NULL ||
+       response->security_context == NULL ||
+       response->security_context->mode != OSCORE_GROUP ||
+       response->security_context !=
+           state->request->security_context ||
+       exchange->context != response->security_context ||
+       exchange->seq != response->group_exchange_seq ||
+       !response->group_recipient_valid ||
+       response->type != COAP_TYPE_NON ||
+       response->group_recipient_index >= 32) {
+
+      LOG_WARN(
+          "GROUP_OSCORE_COLLECTION_RESPONSE_REJECTED\n");
+
+      state->response = NULL;
+
+      return;
+    }
+
+    uint32_t mask =
+        UINT32_C(1) << response->group_recipient_index;
+
+    if((exchange->received_responses & mask) == 0) {
+
+      LOG_WARN(
+          "GROUP_OSCORE_COLLECTION_UNTRACKED_RESPONSE\n");
+
+      state->response = NULL;
+
+      return;
+    }
+
+    state->group_response_count =
+        exchange->response_count;
+
+    LOG_INFO(
+        "GROUP_OSCORE_COLLECTION_RESPONSE,"
+        "index=%u,count=%u,bitmap=0x%08lx\n",
+        (unsigned)response->group_recipient_index,
+        (unsigned)state->group_response_count,
+        (unsigned long)exchange->received_responses);
+
+    /*
+     * Deliver the individual response without
+     * closing the transaction or exchange.
+     */
+    state->status = COAP_REQUEST_STATUS_RESPONSE;
+
+    callback_state->callback(callback_state);
+
+    state->response = NULL;
+
+    return;
+  }
+
+#endif /* WITH_GROUPCOM */
 
   if(!state->response) {
     LOG_WARN("Server not responding giving up...\n");
@@ -255,6 +394,12 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
   state->remote_endpoint = endpoint;
   callback_state->callback = callback;
 
+  #ifdef WITH_GROUPCOM
+  state->group_multicast = 0;
+  state->group_response_count = 0;
+  state->group_expected_responses = 0;
+  #endif /* WITH_GROUPCOM */
+
 #if defined(WITH_OSCORE) && defined(OSCORE_EP_CTX_ASSOCIATION)
   const char *uri;
   oscore_ctx_t *context = NULL;
@@ -270,6 +415,62 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
     LOG_WARN("OSCORE: No URI to fetch context from\n");
   }
 #endif /* WITH_OSCORE */
+
+#ifdef WITH_GROUPCOM
+
+  /*
+   * IPv6 multicast addresses start with 0xff.
+   */
+  if(endpoint->ipaddr.u8[0] == 0xff) {
+
+    if(request->security_context == NULL ||
+       request->security_context->mode != OSCORE_GROUP) {
+
+      LOG_ERR(
+          "GROUP_OSCORE_MULTICAST_CONTEXT_REQUIRED\n");
+
+      return 0;
+    }
+
+    if(request->type != COAP_TYPE_NON) {
+
+      LOG_ERR(
+          "GROUP_OSCORE_MULTICAST_REQUIRES_NON\n");
+
+      return 0;
+    }
+
+    if(request->token_len == 0 ||
+       request->token_len > COAP_TOKEN_LEN) {
+
+      LOG_ERR(
+          "GROUP_OSCORE_MULTICAST_INVALID_TOKEN\n");
+
+      return 0;
+    }
+
+    if(oscore_get_exchange(
+           request->token,
+           request->token_len) != NULL ||
+       coap_get_group_transaction_by_token(
+           request->token,
+           request->token_len) != NULL) {
+
+      LOG_ERR(
+          "GROUP_OSCORE_MULTICAST_TOKEN_IN_USE\n");
+
+      return 0;
+    }
+
+    state->group_multicast = 1;
+
+    LOG_INFO(
+        "GROUP_OSCORE_MULTICAST_REQUEST,"
+        "token_len=%u\n",
+        (unsigned)request->token_len);
+  }
+
+#endif /* WITH_GROUPCOM */
 
   return progress_request(callback_state);
 }
