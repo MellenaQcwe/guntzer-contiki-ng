@@ -129,17 +129,6 @@ static coap_message_t request[1];
 static coap_message_t response[1];
 static coap_status_t parse_status;
 
-#define is_addr_mcast_group(a)		\
-  ((((a)->u8[0]) == 0xfd) &&            \
-   (((a)->u8[1]) == 0x00) &&            \
-   (((a)->u16[1]) == 0) &&              \
-   (((a)->u16[2]) == 0) &&              \
-   (((a)->u16[3]) == 0) &&              \
-   (((a)->u16[4]) == 0) &&              \
-   (((a)->u16[5]) == 0) &&              \
-   (((a)->u16[6]) == 0) &&              \
-   (((a)->u8[14]) == 0) &&              \
-   (((a)->u8[15]) == 0x01))
 #endif /*WITH_GROUPCOM*/
 /*---------------------------------------------------------------------------*/
 void
@@ -301,8 +290,14 @@ int
 coap_endpoint_is_connected(const coap_endpoint_t *ep)
 {
 #ifndef CONTIKI_TARGET_NATIVE
-  if(!uip_is_addr_linklocal(&ep->ipaddr)
-    && NETSTACK_ROUTING.node_is_reachable() == 0) {
+  /*
+   * Link-local multicast does not require
+   * reachability through the routing topology.
+   */
+  if(!uip_is_addr_linklocal(&ep->ipaddr) &&
+     !(uip_is_addr_mcast(&ep->ipaddr) &&
+       (ep->ipaddr.u8[1] & 0x0f) == 0x02) &&
+     NETSTACK_ROUTING.node_is_reachable() == 0) {
     return 0;
   }
 #endif
@@ -509,8 +504,15 @@ group_oscore_rx_enqueue(void)
 
     packet->length = length;
 
+    /* Multicast is determined by the IPv6 destination. */
     packet->is_mcast =
-        is_addr_mcast_group(&UIP_IP_BUF->srcipaddr);
+        uip_is_addr_mcast(&UIP_IP_BUF->destipaddr) ? 1 : 0;
+
+    LOG_INFO("GROUP_OSCORE_RX_DESTINATION,is_mcast=%u,dst=",
+            (unsigned)packet->is_mcast);
+
+    LOG_INFO_6ADDR(&UIP_IP_BUF->destipaddr);
+    LOG_INFO_("\n");
 
     memcpy(packet->data, uip_appdata, length);
 
