@@ -217,6 +217,9 @@ coap_receive(const coap_endpoint_t *src,
   coap_handler_status_t status;
   uint8_t is_testmcast = 0;
   uint8_t is_testmcastq = 0;
+  #ifdef WITH_GROUPCOM
+  uint8_t is_group_light = 0;
+  #endif
   const char *res1 = "test/mcast", *res2 = "test/mcastq";
 #ifdef WITH_GROUPCOM
   coap_status_code = in_status;
@@ -382,13 +385,43 @@ coap_receive(const coap_endpoint_t *src,
     is_testmcast = (strncmp(message->uri_path, res1, strlen(res1)) == 0 && !strchr(message->uri_path, 'q'));
     is_testmcastq = (strncmp(message->uri_path, res2, strlen(res2)) == 0);
 
+    #ifdef WITH_GROUPCOM
+    /*
+     * Allow authenticated Group OSCORE multicast
+     * POST requests to the light resource.
+     */
+    is_group_light =
+        is_mcast &&
+        message->security_context != NULL &&
+        message->security_context->mode == OSCORE_GROUP &&
+        message->type == COAP_TYPE_NON &&
+        message->code == COAP_POST &&
+        message->uri_path_len == sizeof("light") - 1 &&
+        memcmp(message->uri_path,
+               "light",
+               sizeof("light") - 1) == 0;
+    #endif
+
     /*If requesting an unicast resource with a multicast address, or vice versa, ignore*/
     if(is_mcast) {
      LOG_DBG("Is test/mcast: %d, is test/mcastq: %d\n", is_testmcast, is_testmcastq);
-     if(!is_testmcast && !is_testmcastq) {
+    #ifdef WITH_GROUPCOM
+     if(!is_testmcast &&
+            !is_testmcastq &&
+            !is_group_light) {
+    #else
+      if(!is_testmcast && !is_testmcastq) {
+    #endif
        LOG_DBG("Cannot request unicast resouces with multicast address! Ignoring...\n");
        return 0;
      }
+    #ifdef WITH_GROUPCOM
+     if(is_group_light) {
+       LOG_INFO(
+           "GROUP_OSCORE_MULTICAST_RESOURCE_ALLOWED,"
+           "uri=light\n");
+     }
+    #endif
     } else {
      if(is_testmcast || is_testmcastq) {
        LOG_DBG("Cannot request multicast resource with unicast address! Ignoring...\n");
