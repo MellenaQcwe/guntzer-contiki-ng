@@ -529,6 +529,20 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
 {
   coap_request_state_t *state = &callback_state->state;
 
+#ifdef WITH_GROUPCOM
+  /*
+   * Do not overwrite an active multicast collection.
+   */
+  if(state->group_multicast &&
+     state->transaction != NULL) {
+
+    LOG_WARN(
+        "GROUP_OSCORE_COLLECTION_BUSY\n");
+
+    return 0;
+  }
+#endif /* WITH_GROUPCOM */
+
   state->more = 0;
   state->res_block = 0;
   state->block_error = 0;
@@ -630,10 +644,69 @@ coap_send_request(coap_callback_request_state_t *callback_state, coap_endpoint_t
 
 #endif /* WITH_GROUPCOM */
 
-  return progress_request(callback_state);
+  int result = progress_request(callback_state);
+
+  #ifdef WITH_GROUPCOM
+    if(result == 0 && state->group_multicast) {
+
+      state->group_multicast = 0;
+      state->transaction = NULL;
+
+      LOG_WARN(
+          "GROUP_OSCORE_COLLECTION_START_FAILED\n");
+    }
+  #endif /* WITH_GROUPCOM */
+
+  return result;
 }
 /*---------------------------------------------------------------------------*/
 #ifdef WITH_GROUPCOM
+void
+coap_client_abort_postcrypto(
+    coap_callback_request_state_t *callback_state)
+{
+  coap_request_state_t *state;
+
+  if(callback_state == NULL) {
+    return;
+  }
+
+  state = &callback_state->state;
+
+  /*
+   * This function is intended for failures
+   * before the request has been transmitted.
+   */
+  if(state->transaction == NULL) {
+    return;
+  }
+
+  if(state->transaction->group_collection_started) {
+    LOG_WARN(
+        "GROUP_OSCORE_ABORT_ACTIVE_COLLECTION_REJECTED\n");
+    return;
+  }
+
+  LOG_ERR(
+      "GROUP_OSCORE_POSTCRYPTO_ABORT,mid=%u\n",
+      (unsigned)state->transaction->mid);
+
+  coap_clear_transaction(state->transaction);
+
+  state->transaction = NULL;
+
+  group_oscore_close_exchange(state);
+
+  state->group_multicast = 0;
+  state->response = NULL;
+
+  state->status = COAP_REQUEST_STATUS_BLOCK_ERROR;
+
+  if(callback_state->callback != NULL) {
+    callback_state->callback(callback_state);
+  }
+}
+/*---------------------------------------------------------------------------*/
 void
 coap_client_send_postcrypto(
     coap_callback_request_state_t *callback_state)
@@ -651,7 +724,12 @@ coap_client_send_postcrypto(
   );
 
   if(len == 0) {
-    LOG_ERR("CLIENT POSTCRYPTO: serialization failed\n");
+
+    LOG_ERR(
+        "CLIENT POSTCRYPTO: serialization failed\n");
+
+    coap_client_abort_postcrypto(callback_state);
+
     return;
   }
 

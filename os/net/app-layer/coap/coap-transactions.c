@@ -131,6 +131,46 @@ coap_new_transaction(uint16_t mid, const coap_endpoint_t *endpoint)
 void
 coap_send_transaction(coap_transaction_t *t)
 {
+  if(t == NULL) {
+    return;
+  }
+
+#ifdef WITH_GROUPCOM
+  if(t->group_multicast) {
+
+    if(t->group_collection_started) {
+
+      LOG_WARN(
+          "GROUP_OSCORE_COLLECTION_ALREADY_STARTED\n");
+
+      return;
+    }
+
+    if(t->message_len == 0 ||
+       t->group_expected_bitmap == 0 ||
+       COAP_TYPE_NON !=
+           ((COAP_HEADER_TYPE_MASK & t->message[0]) >>
+            COAP_HEADER_TYPE_POSITION)) {
+
+      coap_resource_response_handler_t callback =
+          t->callback;
+
+      void *callback_data = t->callback_data;
+
+      LOG_ERR(
+          "GROUP_OSCORE_INVALID_MULTICAST_TRANSACTION\n");
+
+      coap_clear_transaction(t);
+
+      if(callback != NULL) {
+        callback(callback_data, NULL);
+      }
+
+      return;
+    }
+  }
+#endif /* WITH_GROUPCOM */
+
   LOG_DBG("Sending transaction %u\n", t->mid);
 
   if(COAP_TYPE_CON ==
@@ -175,20 +215,6 @@ coap_send_transaction(coap_transaction_t *t)
 
 #ifdef WITH_GROUPCOM
     if(t->group_multicast) {
-
-      if(t->group_collection_started) {
-        LOG_WARN(
-            "GROUP_OSCORE_COLLECTION_ALREADY_STARTED\n");
-        return;
-      }
-
-      if(COAP_TYPE_NON !=
-         ((COAP_HEADER_TYPE_MASK & t->message[0]) >>
-          COAP_HEADER_TYPE_POSITION)) {
-
-        LOG_ERR("GROUP_OSCORE_INVALID_MULTICAST_TYPE\n");
-        return;
-    }
 
     coap_timer_set_callback(
         &t->retrans_timer,
@@ -237,10 +263,28 @@ void
 coap_clear_transaction(coap_transaction_t *t)
 {
   if(t) {
-    LOG_DBG("Freeing transaction %u: %p\n", t->mid, t);
+
+    LOG_DBG(
+        "Freeing transaction %u: %p\n",
+        t->mid, t);
+
+#ifdef WITH_GROUPCOM
+    if(t->group_multicast) {
+
+      LOG_INFO(
+          "GROUP_OSCORE_TRANSACTION_RELEASED,"
+          "mid=%u,collection_started=%u\n",
+          (unsigned)t->mid,
+          (unsigned)t->group_collection_started);
+
+      t->group_collection_started = 0;
+    }
+#endif /* WITH_GROUPCOM */
 
     coap_timer_stop(&t->retrans_timer);
+
     list_remove(transactions_list, t);
+
     memb_free(&transactions_memb, t);
   }
 }
